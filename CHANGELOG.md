@@ -5,12 +5,34 @@ All notable changes to LiveLingo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/) where applicable.
 
-**GitHub release title:** `LiveLingo2 vX.Y.Z` (ex.: `LiveLingo2 v1.2.5`) — tag continua `vX.Y.Z`.
+**GitHub release title:** `Livelingo 3 vX.Y.Z` (ex.: `Livelingo 3 v3.0.0`) — tag continua `vX.Y.Z`.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-11-30
+
+Tag: [`v3.0.0`](https://github.com/rcoproc/livelingo2/releases/tag/v3.0.0).
+
+**Highlights:** marca **Livelingo 3** no canto superior esquerdo. Página web local
+(reunião + coach só leitura), favoritas por sessão, `cls`/`cls1`/`cls2` na tela.
+TUI segue o padrão. Header da página e da TUI mostram **Livelingo 3**; a versão
+é **`v3.0.0`**.
+
 ### Added
 
+- **Interface web local** — `python main.py --web` ou `UI_MODE=web`. Um servidor
+  só em `127.0.0.1` (porta `WEB_UI_PORT`, default 8770), token na URL, origem
+  conferida. A página de reunião manda os comandos que já existiam. `/coach` é
+  só visualização. Fechar a aba não encerra o pipeline; sair continua `q`.
+  A TUI permanece o modo sem a flag.
+- **Escuta na página** — botão **Escuta** faz o mesmo que `go` / F6 (o browser
+  fica com a tecla). O botão pulsa enquanto a escuta está armada.
+- **Corrigir na página** — `e` e `eN` abrem a frase no campo da página. A estrela
+  marca ou tira a favorita da sessão. `l` / **Histórico** lista as frases da
+  sessão; `fav` / **Favoritas** lista só as marcadas.
+- **Troca de idiomas no header** — o botão ⇄ envia `g`. Os títulos das colunas
+  acompanham o par. Se uma frase está no meio, a troca fica para o fim dela.
+- **`Atualizar`** — relê o visual de `web_page.py` sem parar o microfone.
 - **Webcam mouth-track** — clone da boca fechada acompanha o centro estável da
   boca (cantos + lábio superior) com EMA, hold em falha curta do MediaPipe e
   rotação opcional; `WEBCAM_MOUTH_TRACK=false` congela na pose do snap.
@@ -21,8 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/) where app
   `WEBCAM_MOUTH_RELEASE_LEAD_S` (1s) antes do TTS na vcam. Config:
   `WEBCAM_CLOSED_AUTO`, `WEBCAM_CLOSED_UNTIL_TTS`, `WEBCAM_CLOSED_REGION=mouth`.
 - **`scripts/analyze_latency.py`** — p50/p90/p95 de STT/translate/TTS a partir do
-  `timing_json` no SQLite; quebra por cache e (após upgrade) por
-  `translate_engine` (llm vs google).
+  `timing_json` no SQLite; quebra por cache e por `translate_engine`
+  (llm vs google).
 - **`view coach` teleprompter** — painel Spoken (EN) com destaque palavra a palavra
   no ritmo de **`COACH_FOLLOW_WPM`** (default 130; você lê junto — sem mic/STT).
   **Space** inicia/pausa · **r** reinicia · **Esc** para. Palavra atual em faixa
@@ -33,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/) where app
 
 ### Changed
 
+- **Marca** — o texto do canto superior esquerdo passa de LiveLingo para
+  **Livelingo 3** (página de reunião, coach e título da TUI).
 - **Mouth-only mask** — removido o stretch que inflava os lábios até o queixo/barba
   (parecia placa congelada no `boca.png`). Máscara = hull dos lábios com teto
   `~0.16×mouth_w` acima e `~0.28×mouth_w` abaixo. Tracking ancora em
@@ -47,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/) where app
 
 ### Fixed
 
+- **`cls` / `cls1` / `cls2` na web** — `cls` limpa a tela, `cls1` limpa as frases
+  do Live Captions, `cls2` limpa as da voz. O SQLite da sessão não é apagado;
+  `l` ou Histórico trazem as frases de volta. Uma frase nova volta a aparecer.
+- **Histórico na web** — `l` e o botão Histórico listam as frases já gravadas
+  na sessão, não só as que estavam na tela.
+- **Saída da web** — Ctrl+C ou Ctrl+Q encerra sem traceback do asyncio.
+- **Live Captions** — a janela não fica mais abrindo e fechando, e uma linha
+  parada não dispara rajada de pedidos ao Google.
 - **Coach Grok timeout** — default `INTERVIEW_COACH_TIMEOUT_S` **60s** (era 25);
   retry 1× em timeout; mensagem clara no `view coach` quando a API falha (sem
   Spoken). Use `INTERVIEW_COACH_TIMEOUT_S=90` ou `coach provider groq` se precisar.
@@ -619,7 +651,8 @@ Tag: [`v1.0.0`](https://github.com/rcoproc/livelingo2/releases/tag/v1.0.0).
 
 - Initial LiveLingo baseline (prior commits on this branch): SQLite sessions, interactive commands, Groq cloud STT, AI export summary.
 
-[Unreleased]: https://github.com/rcoproc/livelingo2/compare/v1.2.5...HEAD
+[Unreleased]: https://github.com/rcoproc/livelingo2/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/rcoproc/livelingo2/releases/tag/v3.0.0
 [1.2.5]: https://github.com/rcoproc/livelingo2/releases/tag/v1.2.5
 [1.2.4]: https://github.com/rcoproc/livelingo2/releases/tag/v1.2.4
 [1.2.3]: https://github.com/rcoproc/livelingo2/releases/tag/v1.2.3

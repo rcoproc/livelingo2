@@ -502,7 +502,10 @@ VAD_STUCK_SPEECH_MAX_SEC = _get_float("VAD_STUCK_SPEECH_MAX_SEC", 20.0)
 # --------------------------------------------------------------------------- #
 # classic = colorama prints + readline (legacy)
 # tui     = Textual full-screen: scrollable log + fixed listen status at bottom
+# web     = local page on 127.0.0.1 (same pipeline; TUI stays the default)
 UI_MODE = _get_str("UI_MODE", "tui").lower()
+# Page bind. Any other host is forced back to loopback.
+WEB_UI_PORT = _get_int("WEB_UI_PORT", 8770)
 # Start TUI already in compact/minimal layout (menu strip hidden; command line stays).
 # Same as pressing F4 / [u] once at launch. Default false = full menu visible.
 TUI_MINIMAL = _get_bool("TUI_MINIMAL", False)

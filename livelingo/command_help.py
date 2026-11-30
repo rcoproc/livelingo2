@@ -100,6 +100,7 @@ _COMMANDS: list[dict[str, str]] = [
     {"id": "f", "group": "sentence", "token": "f", "sort": "f"},
     {"id": "fN", "group": "sentence", "token": "fN", "sort": "fn"},
     {"id": "F", "group": "sentence", "token": "F", "sort": "f-list"},
+    {"id": "fav", "group": "sentence", "token": "fav", "sort": "fav"},
     {"id": "gg", "group": "sentence", "token": "gg / gt", "sort": "gg"},
     {"id": "GG", "group": "sentence", "token": "GG / gf", "sort": "gg2"},
     {"id": "l", "group": "sentence", "token": "l", "sort": "l"},
@@ -404,6 +405,11 @@ _I18N: dict[str, dict[str, str]] = {
         "desc_fN": "Mark **chunk N** as a favorite. Example: `f2`.",
         "title_F": "List favorites",
         "desc_F": "Show all favorite phrases for this session (popup / list).",
+        "title_fav": "Favorites only",
+        "desc_fav": (
+            "List only the favorite phrases of this session. Same phrases as `F`. "
+            "On the web page, filters the transcript to starred lines."
+        ),
         "title_gg": "Go top",
         "desc_gg": "Jump to the **start** of the active log tab and turn auto-scroll off. Aliases: `gg`, `gt`.",
         "title_GG": "Go bottom",
@@ -414,7 +420,8 @@ _I18N: dict[str, dict[str, str]] = {
             "LiveCaptions → **left** log (magenta), LiveLingo VOZ → **right** log (yellow), "
             "Interview Coach → **coach** panel (EN + pt-BR). "
             "Drag the sash to resize; Expandir/Restaurar maximizes a side. "
-            "Header shows LC vs VOZ vs Coach counts. Timing, stamp, audio path, comments (`#id`)."
+            "Header shows LC vs VOZ vs Coach counts. Timing, stamp, audio path, comments (`#id`). "
+            "A ★ marks phrases already saved as favorites of this session."
         ),
         "title_lc": "Live Captions pause/resume",
         "desc_lc": (
@@ -787,6 +794,11 @@ _I18N: dict[str, dict[str, str]] = {
         "desc_fN": "Marca o **chunk N** como favorito. Exemplo: `f2`.",
         "title_F": "Listar favoritos",
         "desc_F": "Mostra todas as frases favoritas desta sessão (popup / lista).",
+        "title_fav": "Só as favoritas",
+        "desc_fav": (
+            "Lista só as frases favoritas desta sessão. Na página web, filtra a transcrição. "
+            "A estrela marca e desmarca."
+        ),
         "title_gg": "Ir ao topo",
         "desc_gg": "Vai ao **início** da aba de log ativa e desliga auto-scroll. Aliases: `gg`, `gt`.",
         "title_GG": "Ir ao fim",
@@ -797,7 +809,8 @@ _I18N: dict[str, dict[str, str]] = {
             "LiveCaptions → log **esquerdo** (magenta), LiveLingo VOZ → log **direito** (amarelo), "
             "Interview Coach → painel **coach** (EN + pt-BR). "
             "Arraste a barra ║ para redimensionar; Expandir/Restaurar maximiza um lado. "
-            "Cabeçalho com contagem LC vs VOZ vs Coach. Timing, data, path de áudio, comentários (`#id`)."
+            "Cabeçalho com contagem LC vs VOZ vs Coach. Timing, data, path de áudio, comentários (`#id`). "
+            "★ marca as frases já salvas como favoritas desta sessão."
         ),
         "title_lc": "Live Captions pausar/retomar",
         "desc_lc": (

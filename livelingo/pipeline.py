@@ -3825,6 +3825,32 @@ class Pipeline:
         ui.success(f"Chunk {chunk_num} adicionado aos favoritos com sucesso! ⭐")
         return True
 
+    def remove_favorite(self, chunk_num):
+        """Drop one favorite from this session (SQLite and RAM)."""
+        try:
+            num = int(chunk_num)
+        except (TypeError, ValueError):
+            return False
+        with self.history_lock:
+            found = any(item[0] == num for item in self.favorites)
+        if not found:
+            ui.warn(f"Chunk {num} não está nos favoritos.")
+            return False
+        try:
+            db.delete_favorite(self.session_id, num)
+        except Exception as exc:
+            ui.error(f"Erro ao remover favorito do banco de dados: {exc}")
+            return False
+        with self.history_lock:
+            self.favorites = [item for item in self.favorites if item[0] != num]
+        ui.success(f"Chunk {num} removido dos favoritos.")
+        return True
+
+    def favorite_numbers(self):
+        """Chunk numbers marked favorite in this session, oldest first."""
+        with self.history_lock:
+            return [int(item[0]) for item in self.favorites]
+
     def get_favorites(self):
         """Retrieve a copy of all favorited sentences for this session."""
         with self.history_lock:

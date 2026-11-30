@@ -1185,6 +1185,7 @@ def _print_menu(pipeline=None):
             "[f]  Favorite last",
             "[fN] Favorite N",
             "[F]  List favorites",
+            "[fav] Favorites only",
             "[l]  List messages",
             "[lo] List source only",
             "[lt] List target only",
@@ -1943,7 +1944,7 @@ def _dispatch_phrase_cache_cmd(pipeline, raw_cmd, cmd):
 def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
     """Handle one terminal command (indicator already paused by caller)."""
     raw_cmd, cmd = _normalize_cmd(raw_cmd, cmd)
-    if raw_cmd == "F":
+    if raw_cmd == "F" or cmd == "fav":
         favs = pipeline.get_favorites()
         lang_map = {
             "fr": "Francês",
@@ -2968,9 +2969,20 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
             if _is_livecaptions_entry(_unpack_transcript_entry(e)[4])
         )
         n_voz = len(full_trans) - n_lc
+        try:
+            fav_ids = {int(row[0]) for row in pipeline.get_favorites()}
+        except Exception:
+            fav_ids = set()
+
+        def _hist_prefix(chunk_num, lc):
+            mark = "★ " if int(chunk_num) in fav_ids else ""
+            tag = "LC" if lc else "Chunk"
+            return f"{mark}[{tag} {chunk_num}] "
+
         ui.info(
             f"Historico — {len(full_trans)} frase(s) "
-            f"(LC entrada: {n_lc} · VOZ mic: {n_voz} · Coach: {n_coach}):"
+            f"(LC entrada: {n_lc} · VOZ mic: {n_voz} · Coach: {n_coach}"
+            f" · favoritas: {len(fav_ids)}):"
         )
 
         margin = 3
@@ -3139,7 +3151,7 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
                     col_w = lc_w
                     shift = ""
                     panel = "lc"
-                    prefix = f"[LC {chunk_num}] "
+                    prefix = _hist_prefix(chunk_num, True)
                     lab_cap = f"{prefix}{src_l}: "
                     lab_tr = f"{' ' * len(prefix)}{tgt_l}: "
                     ind_cap = " " * len(lab_cap)
@@ -3210,7 +3222,7 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
                     col_w = voz_w
                     shift = ""
                     panel = "main"
-                    prefix = f"[Chunk {chunk_num}] "
+                    prefix = _hist_prefix(chunk_num, False)
                     lab_src = f"{prefix}{src_l}: "
                     lab_tgt = f"{' ' * len(prefix)}{tgt_l}: "
                     ind_src = " " * len(lab_src)
@@ -3392,7 +3404,7 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
             if is_lc:
                 col_w = left_w
                 shift = left_shift
-                prefix = f"[LC {chunk_num}] "
+                prefix = _hist_prefix(chunk_num, True)
                 lab_cap = f"{prefix}{src_l}: "
                 lab_tr = f"{' ' * len(prefix)}{tgt_l}: "
                 ind_cap = " " * len(lab_cap)
@@ -3449,7 +3461,7 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
                 # SOURCE (heard) → TARGET (translated)
                 col_w = right_w
                 shift = right_shift
-                prefix = f"[Chunk {chunk_num}] "
+                prefix = _hist_prefix(chunk_num, False)
                 lab_src = f"{prefix}{src_l}: "
                 lab_tgt = f"{' ' * len(prefix)}{tgt_l}: "
                 ind_src = " " * len(lab_src)
@@ -4416,7 +4428,7 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
     else:
         ui.warn(
             f"Unknown command: '{cmd}'. Use: "
-            f"r/rN, rs/rsN, e/eN, enew, d/dN, f/fN, F, s, g (swap), t (TARGET), "
+            f"r/rN, rs/rsN, e/eN, enew, d/dN, f/fN, F, fav, s, g (swap), t (TARGET), "
             f"lc (Live Captions), cam (webcam lip-sync), a/aN (copy audio path), "
             f"p/pN (open audio folder), "
             f"n (mic), b (bypass voice), x, o, c, l, lo, lt, session-info, interview, "
@@ -4466,6 +4478,7 @@ def _parse_cli_session_arg(argv=None):
         "--help",
         "--classic",
         "--tui",
+        "--web",
         "--list-sessions",
     }
     i = 0
@@ -4527,6 +4540,11 @@ def _cli_wants_verbose(argv=None):
     return bool({"--verbose", "-v"} & set(_cli_args(argv)))
 
 
+def _cli_wants_web(argv=None):
+    """True if --web is present (local page instead of the TUI)."""
+    return "--web" in set(_cli_args(argv))
+
+
 def _cli_parse_view_panel(argv=None):
     """
     If argv starts with ``view <panel>``, return canonical panel id.
@@ -4581,6 +4599,11 @@ OPTIONS
       Example (two terminals):
         $ python main.py
         $ python main.py view coach
+
+  --web
+      Open the local meeting page (127.0.0.1) instead of the TUI.
+      Same pipeline. Coach is a read-only view at …/coach.
+      UI_MODE=web does the same. --tui remains the default.
 
   --list-sessions
       List every saved session and exit.
@@ -5035,7 +5058,13 @@ def main():
         except Exception:
             pass
 
-        use_tui = (getattr(cfg, "UI_MODE", "tui") or "tui").lower() == "tui"
+        use_web = _cli_wants_web() or (
+            (getattr(cfg, "UI_MODE", "tui") or "tui").lower() == "web"
+        )
+        use_tui = (
+            (getattr(cfg, "UI_MODE", "tui") or "tui").lower() == "tui"
+            and not use_web
+        )
         tui_holder = {"app": None}
         indicator = ListeningIndicator()
 
@@ -5059,6 +5088,14 @@ def main():
                 except Exception:
                     pass
                 return
+            try:
+                from livelingo.web_ui import CURRENT as _web_hub
+
+                if _web_hub is not None:
+                    _web_hub.set_speaking(bool(is_speaking))
+                    return
+            except Exception:
+                pass
             # Classic: keep animation thread alive; flip speaking/idle frames.
             if indicator.is_mic_muted_ui():
                 indicator.set_speaking(False)
@@ -5307,7 +5344,50 @@ def main():
                 use_tui = False
 
         session_switch = False
-        if not use_tui:
+        if use_web:
+            _log_info("UI_MODE=web — página local. A TUI não abre neste modo.")
+            try:
+                from livelingo.web_ui import serve_web_ui
+
+                try:
+                    serve_web_ui(pipeline, _dispatch_command, synonym_lookup)
+                except KeyboardInterrupt:
+                    print()
+                    ui.info("Ctrl+C — encerrando.")
+            finally:
+                # Thread.join only catches Exception. A second Ctrl+C there
+                # used to print another traceback and skip the rest of the stop.
+                import signal
+
+                previous_sigint = None
+                try:
+                    previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+                except Exception:
+                    previous_sigint = None
+                try:
+                    try:
+                        if caption_service is not None:
+                            caption_service.stop()
+                    except BaseException:
+                        pass
+                    try:
+                        if webcam_service is not None:
+                            webcam_service.stop()
+                    except BaseException:
+                        pass
+                    try:
+                        pipeline.stop()
+                        pipeline.join(timeout=5.0)
+                    except BaseException:
+                        pass
+                finally:
+                    if previous_sigint is not None:
+                        try:
+                            signal.signal(signal.SIGINT, previous_sigint)
+                        except Exception:
+                            pass
+            session_switch = bool(getattr(pipeline, "switch_session", False))
+        elif not use_tui:
             # Classic CLI: animated indicator + stdin command thread
             if pipeline.is_mic_muted():
                 indicator.set_mic_muted(True)

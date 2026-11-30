@@ -32,6 +32,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 POLL_S = 0.75
 DEBOUNCE_S = 0.5
+# Page markup reloads in the browser (Atualizar). Restarting would drop the mic.
+VISUAL_ONLY_FILES = {"web_page.py"}
 IGNORE_DIR_NAMES = {
     ".git",
     ".venv",
@@ -58,7 +60,7 @@ def _iter_py_files(root: Path):
             d for d in dirnames if d not in IGNORE_DIR_NAMES and not d.startswith(".")
         )
         for name in sorted(filenames):
-            if name.endswith(".py"):
+            if name.endswith(".py") and name not in VISUAL_ONLY_FILES:
                 yield Path(dirpath) / name
 
 

@@ -2334,7 +2334,7 @@ def _lang_pair_parts():
 class LiveLingoApp(App):
     """Main LiveLingo TUI — listen header + 4 log tabs + cmd."""
 
-    TITLE = "LiveLingo"
+    TITLE = "Livelingo 3"
     SUB_TITLE = "real-time voice translation"
     # Continuous Unicode box borders (like Grok TUI). Prefer Windows Terminal /
     # modern conhost — legacy CP437 may show wrong glyphs.

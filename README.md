@@ -26,8 +26,8 @@ microphone — so Microsoft Teams (or Zoom, Discord, Google Meet, OBS…) hears 
 translation as if it were your mic. Speak **French**, others hear **English**
 (both languages configurable).
 
-**Current release: [v1.2.5](CHANGELOG.md#125---2026-09-01)** — **`interview`/`iv`**,
-Lista de comandos navegável, tema Ctrl+P persistente. Full notes:
+**Current release: [v3.0.0](CHANGELOG.md#300---2026-11-30)** — **Livelingo 3**,
+página web local (`python main.py --web`), favoritas e `cls` na tela. Full notes:
 [`CHANGELOG.md`](CHANGELOG.md).
 
 ```text

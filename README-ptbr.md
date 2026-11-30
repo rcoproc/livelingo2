@@ -11,8 +11,8 @@
 
 **LiveLingo2** transforma sua fala em outro idioma **ao vivo**, num microfone virtual — para que Microsoft Teams (ou Zoom, Discord, Google Meet, OBS…) ouça a tradução como se fosse seu microfone. Você fala **francês**, os outros ouvem **inglês** (ambos os idiomas são configuráveis).
 
-**Release atual: [v1.2.5](CHANGELOG.md#125---2026-09-01)** — **`interview`/`iv`**,
-Lista de comandos navegável, tema Ctrl+P persistente. Completo:
+**Release atual: [v3.0.0](CHANGELOG.md#300---2026-11-30)** — **Livelingo 3**,
+página web local (`python main.py --web`), favoritas e `cls` na tela. Completo:
 [`CHANGELOG.md`](CHANGELOG.md).
 
 <p align="center">

@@ -80,8 +80,13 @@ def test_chunk_insert_load_update_upsert_delete(tmp_db):
 def test_favorites_synonyms_comments(tmp_db):
     db.create_session("s2", "T")
     db.insert_favorite("s2", 1, "hi", "oi")
+    db.insert_favorite("s2", 2, "bye", "tchau")
     favs = db.load_session_favorites("s2")
-    assert len(favs) == 1
+    assert len(favs) == 2
+    assert db.delete_favorite("s2", 1) == 1
+    left = db.load_session_favorites("s2")
+    assert [row[0] for row in left] == [2]
+    assert db.delete_favorite("s2", 1) == 0
 
     db.insert_synonym("s2", "fast", "rápido")
     syns = db.load_session_synonyms("s2")

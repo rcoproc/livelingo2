@@ -682,6 +682,20 @@ def insert_favorite(session_id, chunk_num, heard_text, translated_text):
     conn.close()
 
 
+def delete_favorite(session_id, chunk_num):
+    """Remove one favorite row for this session. Returns rows deleted."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "DELETE FROM favorites WHERE session_id = ? AND chunk_num = ?",
+        (session_id, int(chunk_num)),
+    )
+    deleted = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return deleted
+
+
 def load_session_favorites(session_id):
     conn = get_connection()
     cursor = conn.cursor()
