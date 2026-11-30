@@ -525,7 +525,9 @@ LIVE_CAPTIONS_ENABLED = _get_bool("LIVE_CAPTIONS_ENABLED", True)
 # true = start LiveCaptions scrape on app launch; false = wait for [lc on]
 # (mirrors WEBCAM_START_ENABLED — default OFF so VOZ/mic is the active path).
 LIVE_CAPTIONS_START_ON_LAUNCH = _get_bool("LIVE_CAPTIONS_START_ON_LAUNCH", False)
-# Hide LiveCaptions window after launch (like LiveCaptions-Translator).
+# After launch, park the LiveCaptions window off-screen (still open).
+# Do not SW_MINIMIZE: that saves (-32000,0), the window flashes open/closed,
+# and UI Automation drops CaptionsTextBlock so the TUI strip stays empty.
 LIVE_CAPTIONS_HIDE_WINDOW = _get_bool("LIVE_CAPTIONS_HIDE_WINDOW", True)
 # Kill LiveCaptions.exe when LiveLingo exits (default: leave process running).
 LIVE_CAPTIONS_KILL_ON_EXIT = _get_bool("LIVE_CAPTIONS_KILL_ON_EXIT", False)
@@ -534,8 +536,13 @@ LIVE_CAPTIONS_POLL_MS = _get_int("LIVE_CAPTIONS_POLL_MS", 25)
 # Sentence flush heuristics (ticks of POLL_MS): idle unchanged / sync while growing.
 LIVE_CAPTIONS_MAX_IDLE = _get_int("LIVE_CAPTIONS_MAX_IDLE", 50)
 LIVE_CAPTIONS_MAX_SYNC = _get_int("LIVE_CAPTIONS_MAX_SYNC", 3)
-# Min seconds between partial (in-progress) translate API calls for the strip.
-LIVE_CAPTIONS_PARTIAL_INTERVAL_S = _get_float("LIVE_CAPTIONS_PARTIAL_INTERVAL_S", 0.7)
+# Min seconds between Live Captions translate calls (partials AND sentences
+# that already end with a period). A frozen caption must not call Google again.
+LIVE_CAPTIONS_PARTIAL_INTERVAL_S = _get_float("LIVE_CAPTIONS_PARTIAL_INTERVAL_S", 1.2)
+# After Google "too many requests", drop LC calls for this many seconds.
+LIVE_CAPTIONS_RATE_LIMIT_BACKOFF_S = _get_float(
+    "LIVE_CAPTIONS_RATE_LIMIT_BACKOFF_S", 20
+)
 # Also write **final/stable** LC pairs into the Tradução log tab (not partials).
 LIVE_CAPTIONS_LOG = _get_bool("LIVE_CAPTIONS_LOG", True)
 # Language direction for captions (inbound) vs voice pipeline (outbound):

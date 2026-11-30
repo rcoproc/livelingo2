@@ -10,6 +10,7 @@ from livelingo.translate import (
     TranslationError,
     Translator,
     _looks_like_translator_garbage,
+    is_google_rate_limit,
     normalize_google_lang,
     normalize_mymemory_lang,
 )
@@ -101,6 +102,38 @@ def test_translate_all_backends_fail(mock_cfg):
         t = Translator(mock_cfg)
         with pytest.raises(TranslationError, match="No translation"):
             t.translate("hello")
+
+
+def test_rate_limit_message_detected():
+    msg = (
+        "You made too many requests to the server. According to google, "
+        "you are allowed to make 5 requests per second and up to 200K "
+        "requests per day."
+    )
+    assert is_google_rate_limit(msg)
+    assert _looks_like_translator_garbage(msg)
+
+
+def test_translate_rate_limit_does_not_call_google_again(mock_cfg):
+    with (
+        patch("livelingo.translate.GoogleTranslator") as GT,
+        patch("livelingo.translate.MyMemoryTranslator") as MM,
+    ):
+        g = MagicMock()
+        g.translate.side_effect = RuntimeError(
+            "You made too many requests to the server. "
+            "5 requests per second"
+        )
+        GT.return_value = g
+        m = MagicMock()
+        m.translate.side_effect = RuntimeError("mymemory down")
+        MM.return_value = m
+        t = Translator(mock_cfg)
+        with pytest.raises(TranslationError):
+            t.translate("hello there")
+        # __init__ builds one client. source=auto must not build a second.
+        assert GT.call_count == 1
+        assert g.translate.call_count == 1
 
 
 def test_set_language_pair_rebuilds_client(mock_cfg):

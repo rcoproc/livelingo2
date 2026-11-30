@@ -260,6 +260,30 @@ def text_similarity(a: str, b: str) -> float:
     return 1.0 - (dist / max(lb, 1))
 
 
+def should_enqueue_caption(
+    *,
+    new_norm: str,
+    last_norm: str,
+    since_last_s: float,
+    min_interval_s: float,
+    blocked: bool = False,
+) -> bool:
+    """
+    True when a caption line should hit the translator.
+
+    Same normalized text (video paused, Live Captions repeating the last
+    line, or only spaces/punctuation changed) is not a new request.
+    ``blocked`` is the Google 429 cooldown.
+    """
+    if blocked or not new_norm:
+        return False
+    if new_norm == last_norm:
+        return False
+    if since_last_s < min_interval_s:
+        return False
+    return True
+
+
 def is_same_utterance(prev: str, curr: str, threshold: float = 0.55) -> bool:
     """
     True if curr is a revision/growth of prev (LiveCaptions partial stream).
@@ -290,29 +314,72 @@ def _user32():
     return ctypes.windll.user32
 
 
-def _hide_hwnd(hwnd: int) -> None:
+# SW_MINIMIZE parks the HWND at about (-32000, 0). Live Captions remembers
+# that spot, so the next start flashes on screen and vanishes. UI Automation
+# then loses CaptionsTextBlock and the sync loop used to taskkill + relaunch.
+MINIMIZE_POISON = -30000
+# Off-screen park that is NOT the minimize sentinel (UIA tree stays alive).
+PARK_X, PARK_Y, PARK_W, PARK_H = -2400, 80, 640, 180
+VISIBLE_X, VISIBLE_Y, VISIBLE_W, VISIBLE_H = 800, 600, 600, 200
+_GWL_EXSTYLE = -20
+_WS_EX_TOOLWINDOW = 0x00000080
+_SW_RESTORE = 9
+_SW_SHOW = 5
+
+
+def rect_needs_onscreen_fix(x: int, y: int, width: int, height: int) -> bool:
+    """True when the window is the minimize sentinel or too small to read."""
+    if width < 100 or height < 100:
+        return True
+    if x <= MINIMIZE_POISON or y <= MINIMIZE_POISON:
+        return True
+    return False
+
+
+def relaunch_decision(
+    *,
+    window_ok: bool,
+    process_running: bool,
+    elapsed_s: float,
+    min_interval_s: float = 3.0,
+) -> str:
+    """
+    What to do when the caption window is missing.
+
+    ``ok`` — window is readable.
+    ``reattach`` — process still up; find the HWND again, never taskkill.
+    ``wait`` — process is gone but the last launch was too recent.
+    ``relaunch`` — process is gone and the backoff elapsed.
+    """
+    if window_ok:
+        return "ok"
+    if process_running:
+        return "reattach"
+    if elapsed_s < min_interval_s:
+        return "wait"
+    return "relaunch"
+
+
+def _clear_toolwindow(hwnd: int) -> None:
+    """Drop WS_EX_TOOLWINDOW left by the old hide path."""
     if not hwnd:
         return
     user32 = _user32()
-    GWL_EXSTYLE = -20
-    WS_EX_TOOLWINDOW = 0x00000080
-    SW_MINIMIZE = 6
-    user32.ShowWindow(hwnd, SW_MINIMIZE)
-    ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-    user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW)
+    ex = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+    if ex & _WS_EX_TOOLWINDOW:
+        user32.SetWindowLongW(hwnd, _GWL_EXSTYLE, ex & ~_WS_EX_TOOLWINDOW)
 
 
-def _restore_hwnd(hwnd: int) -> None:
+def _restore_if_iconic(hwnd: int) -> None:
     if not hwnd:
         return
     user32 = _user32()
-    GWL_EXSTYLE = -20
-    WS_EX_TOOLWINDOW = 0x00000080
-    SW_RESTORE = 9
-    ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-    user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_TOOLWINDOW)
-    user32.ShowWindow(hwnd, SW_RESTORE)
-    user32.SetForegroundWindow(hwnd)
+    try:
+        iconic = bool(user32.IsIconic(hwnd))
+    except Exception:
+        iconic = False
+    if iconic:
+        user32.ShowWindow(hwnd, _SW_RESTORE)
 
 
 def _kill_livecaptions_processes() -> None:
@@ -341,6 +408,7 @@ class LiveCaptionsReader:
         self._text_block = None
         self._pid: Optional[int] = None
         self._hidden = False
+        self._last_spawn_t = 0.0
 
     @property
     def hwnd(self) -> int:
@@ -353,18 +421,41 @@ class LiveCaptionsReader:
             return 0
 
     def launch(self, hide: bool = True, timeout_s: float = 15.0) -> None:
+        """
+        Attach to a running Live Captions window, or start one.
+
+        Never taskkills a live process. Killing + SW_MINIMIZE was the
+        open/close flicker and left the TUI strip without text.
+        """
         if not is_windows():
             raise LiveCaptionsError("LiveCaptions only runs on Windows.")
         if not uia_available():
             raise LiveCaptionsError(
                 "Pacote 'uiautomation' ausente. Instale: pip install uiautomation"
             )
-        import uiautomation as auto
 
-        _kill_livecaptions_processes()
-        time.sleep(0.3)
+        if self._reattach():
+            self._prepare_window(hide)
+            return
 
-        # Process.Start("LiveCaptions") equivalent — System32 on PATH
+        if not self.process_running():
+            self._spawn()
+        # Process already up but HWND not visible yet (first paint / consent).
+        # Wait. Do not spawn a second copy — Windows closes the duplicate.
+
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            if self._reattach():
+                self._prepare_window(hide)
+                return
+            time.sleep(0.15)
+        raise LiveCaptionsError(
+            f"Falha ao abrir janela LiveCaptions (ClassName={WINDOW_CLASS})."
+        )
+
+    def _spawn(self) -> None:
+        """Start LiveCaptions.exe. Does not kill an existing instance."""
+        self._last_spawn_t = time.monotonic()
         try:
             proc = subprocess.Popen(
                 [PROCESS_NAME],
@@ -373,41 +464,43 @@ class LiveCaptionsReader:
                 stderr=subprocess.DEVNULL,
             )
             self._pid = proc.pid
+            return
         except FileNotFoundError:
-            # Explicit path (Win11)
-            for candidate in (
-                r"C:\Windows\System32\LiveCaptions.exe",
-                r"C:\Windows\LiveCaptions.exe",
-            ):
-                try:
-                    proc = subprocess.Popen(
-                        [candidate],
-                        shell=False,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    self._pid = proc.pid
-                    break
-                except FileNotFoundError:
-                    continue
-            else:
-                raise LiveCaptionsError(
-                    "LiveCaptions.exe não encontrado. "
-                    "Requer Windows 11 22H2+ com Live Captions."
-                )
-
-        deadline = time.time() + timeout_s
-        window = None
-        while time.time() < deadline:
+            pass
+        for candidate in (
+            r"C:\Windows\System32\LiveCaptions.exe",
+            r"C:\Windows\LiveCaptions.exe",
+        ):
             try:
-                # Prefer class name (stable)
-                window = auto.WindowControl(ClassName=WINDOW_CLASS, searchDepth=1)
-                if window.Exists(0, 0):
-                    break
-                window = None
-            except Exception:
-                window = None
-            # Fallback: any top-level with process name
+                proc = subprocess.Popen(
+                    [candidate],
+                    shell=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self._pid = proc.pid
+                return
+            except FileNotFoundError:
+                continue
+        raise LiveCaptionsError(
+            "LiveCaptions.exe não encontrado. "
+            "Requer Windows 11 22H2+ com Live Captions."
+        )
+
+    def _reattach(self) -> bool:
+        """Bind ``_window`` to the existing LiveCaptions HWND. No process kill."""
+        if not uia_available():
+            return False
+        import uiautomation as auto
+
+        window = None
+        try:
+            found = auto.WindowControl(ClassName=WINDOW_CLASS, searchDepth=1)
+            if found.Exists(0, 0):
+                window = found
+        except Exception:
+            window = None
+        if window is None:
             try:
                 root = auto.GetRootControl()
                 for child in root.GetChildren():
@@ -417,33 +510,45 @@ class LiveCaptionsReader:
                             or "Live Caption" in (child.Name or "")
                             or "Legendas" in (child.Name or "")
                         ):
-                            window = child
-                            break
+                            if child.Exists(0, 0):
+                                window = child
+                                break
                     except Exception:
                         continue
             except Exception:
-                pass
-            if window is not None and window.Exists(0, 0):
-                break
-            time.sleep(0.15)
-        else:
-            raise LiveCaptionsError(
-                f"Falha ao abrir janela LiveCaptions (ClassName={WINDOW_CLASS})."
-            )
-
+                window = None
+        if window is None:
+            return False
         self._window = window
         self._text_block = None
-        self._fix_window_geometry()
-        if hide:
-            self.hide()
-        else:
-            self._hidden = False
+        return True
 
-    def _fix_window_geometry(self) -> None:
-        """If off-screen / tiny, move like C# FixLiveCaptions."""
+    def process_running(self) -> bool:
+        """True when LiveCaptions.exe is in the process list (window may be hidden)."""
+        if not is_windows():
+            return False
+        try:
+            result = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq LiveCaptions.exe", "/NH"],
+                capture_output=True,
+                timeout=4,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            out = (result.stdout or b"").decode("utf-8", "replace").lower()
+            return "livecaptions.exe" in out
+        except Exception:
+            return False
+
+    def seconds_since_spawn(self) -> float:
+        if not self._last_spawn_t:
+            return 1e9
+        return time.monotonic() - self._last_spawn_t
+
+    def _window_rect(self):
+        """Return (x, y, width, height) or None."""
         hwnd = self.hwnd
         if not hwnd:
-            return
+            return None
         import ctypes
         from ctypes import wintypes
 
@@ -456,44 +561,108 @@ class LiveCaptionsReader:
             ]
 
         rect = RECT()
-        user32 = _user32()
-        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-            return
-        width = rect.right - rect.left
-        height = rect.bottom - rect.top
-        x, y = rect.left, rect.top
-        if x < 0 or y < 0 or width < 100 or height < 100:
-            user32.MoveWindow(hwnd, 800, 600, 600, 200, True)
+        if not _user32().GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        return (
+            int(rect.left),
+            int(rect.top),
+            int(rect.right - rect.left),
+            int(rect.bottom - rect.top),
+        )
 
-    def hide(self) -> None:
+    def _fix_window_geometry(self) -> None:
+        """
+        Pull the window back only from the minimize sentinel or a tiny size.
+
+        A merely negative X is the intentional off-screen park and must stay.
+        """
+        if self._hidden:
+            return
+        hwnd = self.hwnd
+        got = self._window_rect()
+        if not hwnd or got is None:
+            return
+        x, y, width, height = got
+        if rect_needs_onscreen_fix(x, y, width, height):
+            _user32().MoveWindow(
+                hwnd, VISIBLE_X, VISIBLE_Y, VISIBLE_W, VISIBLE_H, True
+            )
+
+    def _prepare_window(self, hide: bool) -> None:
+        """Undo a previous minimize, wait for the text block, then park."""
+        self._text_block = None
         hwnd = self.hwnd
         if hwnd:
             try:
-                _hide_hwnd(hwnd)
-                self._hidden = True
+                _clear_toolwindow(hwnd)
+                _restore_if_iconic(hwnd)
             except Exception:
                 pass
+        self._hidden = False
+        self._fix_window_geometry()
+        self._wait_text_block(4.0)
+        if hide:
+            self.hide()
+        else:
+            self._hidden = False
+
+    def _wait_text_block(self, timeout_s: float) -> bool:
+        """True once CaptionsTextBlock answers. Does not relaunch."""
+        deadline = time.time() + max(0.2, timeout_s)
+        while time.time() < deadline:
+            try:
+                self.get_captions()
+                return True
+            except Exception:
+                time.sleep(0.2)
+        return False
+
+    def hide(self) -> None:
+        """Park off-screen. The process and the UIA text block stay alive."""
+        hwnd = self.hwnd
+        if not hwnd:
+            return
+        try:
+            _clear_toolwindow(hwnd)
+            _restore_if_iconic(hwnd)
+            _user32().MoveWindow(hwnd, PARK_X, PARK_Y, PARK_W, PARK_H, True)
+            self._hidden = True
+        except Exception:
+            pass
 
     def restore(self) -> None:
         hwnd = self.hwnd
-        if hwnd:
-            try:
-                _restore_hwnd(hwnd)
-                self._hidden = False
-            except Exception:
-                pass
+        if not hwnd and not self._reattach():
+            return
+        hwnd = self.hwnd
+        if not hwnd:
+            return
+        try:
+            _clear_toolwindow(hwnd)
+            _restore_if_iconic(hwnd)
+            user32 = _user32()
+            user32.MoveWindow(
+                hwnd, VISIBLE_X, VISIBLE_Y, VISIBLE_W, VISIBLE_H, True
+            )
+            user32.ShowWindow(hwnd, _SW_SHOW)
+            user32.SetForegroundWindow(hwnd)
+            self._hidden = False
+        except Exception:
+            pass
 
     def is_hidden(self) -> bool:
         return self._hidden
 
     def alive(self) -> bool:
+        """True when the bound window still exists. Rebinds once if the cache died."""
         w = self._window
-        if w is None:
-            return False
-        try:
-            return bool(w.Exists(0, 0))
-        except Exception:
-            return False
+        if w is not None:
+            try:
+                if bool(w.Exists(0, 0)):
+                    return True
+            except Exception:
+                pass
+        return self._reattach()
 
     def get_captions(self) -> str:
         """Return current captions text (Name of CaptionsTextBlock)."""
@@ -593,9 +762,19 @@ class CaptionService:
         self._last_logged_src = ""
         self._lc_seq = 0
         self._last_partial_translate_t = 0.0
+        self._lc_hold_norm = ""
+        self._lc_hold_text = ""
+        self._lc_hold_kind = "partial"
+        self._lc_sent_norm = ""
+        self._lc_sent_t = 0.0
+        self._lc_stable_queued = False
+        self._last_api_norm = ""
+        self._google_block_until = 0.0
         self._local_chunk_cursor = 0  # fallback when no pipeline
         self._last_translate_s = 0.0
         self._last_translate_engine = "unknown"
+        self._last_scrape_note = ""
+        self._last_scrape_note_t = 0.0
 
     # -- public API -------------------------------------------------------- #
     def bind(
@@ -784,6 +963,16 @@ class CaptionService:
             except Exception:
                 pass
 
+    def _note_scrape(self, status: str, error: str) -> None:
+        """Push a scrape/window error to the strip, at most once every 3s."""
+        now = time.monotonic()
+        key = f"{status}:{error}"
+        if key == self._last_scrape_note and (now - self._last_scrape_note_t) < 3.0:
+            return
+        self._last_scrape_note = key
+        self._last_scrape_note_t = now
+        self._emit(status=status, error=error)
+
     def _bootstrap(self) -> None:
         hide = bool(getattr(self.cfg, "LIVE_CAPTIONS_HIDE_WINDOW", True))
         try:
@@ -807,7 +996,9 @@ class CaptionService:
         )
         ui.dim(
             "Dica: idioma de fala no LiveCaptions (⚙️ Windows) deve bater com "
-            f"LC source ({src}). Comandos: [lc] · [lc show]/[lc hide].",
+            f"LC source ({src}). A janela do Windows fica fora da tela "
+            "(não minimiza — minimizar apagava o texto). "
+            "[lc show] traz ela de volta · [lc hide] estaciona de novo.",
             indent=0,
             panel="app",
         )
@@ -834,11 +1025,9 @@ class CaptionService:
         Queue is coalesced in translate loop (latest wins for same lineage).
         """
         idle_count = 0
-        sync_count = 0
         original_caption = ""
         poll_ms = int(getattr(self.cfg, "LIVE_CAPTIONS_POLL_MS", 25) or 25)
         max_idle = int(getattr(self.cfg, "LIVE_CAPTIONS_MAX_IDLE", 50) or 50)
-        max_sync = int(getattr(self.cfg, "LIVE_CAPTIONS_MAX_SYNC", 3) or 3)
         sleep_s = max(0.01, poll_ms / 1000.0)
         partial_min_s = float(
             getattr(self.cfg, "LIVE_CAPTIONS_PARTIAL_INTERVAL_S", 0.7) or 0.7
@@ -850,30 +1039,57 @@ class CaptionService:
                 continue
             try:
                 if not self._reader.alive():
-                    self._emit(
-                        status="restarting",
-                        error="LiveCaptions fechou — reiniciando…",
+                    decision = relaunch_decision(
+                        window_ok=False,
+                        process_running=self._reader.process_running(),
+                        elapsed_s=self._reader.seconds_since_spawn(),
+                    )
+                    if decision == "reattach":
+                        # Process is up. taskkill here was the open/close loop.
+                        self._note_scrape(
+                            "running",
+                            "LiveCaptions segue aberto, mas a janela sumiu "
+                            "do UI Automation. Não vou reiniciar "
+                            "(isso abria e fechava a barra). Use [lc show].",
+                        )
+                        time.sleep(1.0)
+                        continue
+                    if decision == "wait":
+                        time.sleep(0.5)
+                        continue
+                    self._note_scrape(
+                        "restarting",
+                        "LiveCaptions fechou — abrindo de novo…",
                     )
                     try:
                         hide = bool(
                             getattr(self.cfg, "LIVE_CAPTIONS_HIDE_WINDOW", True)
                         )
                         self._reader.launch(hide=hide)
+                        self._error = None
                         self._emit(status="running", error=None)
                     except Exception as exc:
-                        self._emit(status="error", error=str(exc))
+                        self._note_scrape("error", str(exc))
                         time.sleep(2.0)
                     continue
 
                 full_text = self._reader.get_captions()
-            except LiveCaptionsError:
+            except LiveCaptionsError as exc:
+                self._note_scrape("running", str(exc))
                 time.sleep(0.2)
                 continue
-            except Exception:
+            except Exception as exc:
+                self._note_scrape("running", str(exc))
                 time.sleep(0.2)
                 continue
 
+            had_error = bool(self._error)
+            if had_error:
+                self._error = None
+
             if not full_text:
+                if had_error:
+                    self._emit(status="running", error=None)
                 time.sleep(sleep_s)
                 continue
 
@@ -893,7 +1109,12 @@ class CaptionService:
                 last_eos = prev
 
             live_display = shorten_display(latest)
-            self._emit(original_live=live_display, status="running")
+            if time.monotonic() < self._google_block_until:
+                # Keep the rate-limit line on the strip; don't clear it every poll.
+                if live_display != (self._last_live or ""):
+                    self._emit(original_live=live_display, status="error")
+            else:
+                self._emit(original_live=live_display, status="running", error=None)
 
             # Prefer full latest line (including mid-stream growth), not only
             # truncated-at-first-EOS — LiveCaptions rewrites the whole phrase.
@@ -902,40 +1123,55 @@ class CaptionService:
                 time.sleep(sleep_s)
                 continue
 
-            if to_translate != original_caption:
+            norm = _normalize_for_match(to_translate)
+            if not norm or _utf8_len(to_translate) < SHORT_THRESHOLD:
+                time.sleep(sleep_s)
+                continue
+
+            prev_norm = _normalize_for_match(original_caption)
+            if norm != prev_norm:
                 prev_cap = original_caption
                 original_caption = to_translate
                 idle_count = 0
                 grew = bool(prev_cap) and is_same_utterance(prev_cap, to_translate)
-                if (
-                    _ends_with_eos(to_translate)
-                    and _utf8_len(to_translate) >= SHORT_THRESHOLD
-                ):
-                    # EOS may be false mid-stream; still mark as partial if
-                    # growing, "final" only if long enough — translate loop
-                    # decides commit via stability / new utterance.
-                    kind = "partial" if grew else "final"
-                    self._pending.put((kind, to_translate))
-                    sync_count = 0
-                elif _utf8_len(to_translate) >= SHORT_THRESHOLD:
-                    sync_count += 1
-                    now = time.monotonic()
-                    if now - self._last_partial_translate_t >= partial_min_s:
-                        self._last_partial_translate_t = now
-                        self._pending.put(("partial", to_translate))
+                # A period used to enqueue immediately (one Google call per
+                # poll). Same interval as a growing partial.
+                if _ends_with_eos(to_translate) and not grew:
+                    hold_kind = "final"
+                else:
+                    hold_kind = "partial"
+                self._lc_hold_norm = norm
+                self._lc_hold_text = to_translate
+                self._lc_hold_kind = hold_kind
+                self._lc_stable_queued = False
             else:
                 idle_count += 1
+                original_caption = to_translate
 
-            # Stable: no change for max_idle ticks → commit candidate
-            if original_caption and idle_count == max_idle:
-                sync_count = 0
-                self._pending.put(("stable", original_caption))
-            elif original_caption and sync_count > max_sync:
-                sync_count = 0
-                now = time.monotonic()
-                if now - self._last_partial_translate_t >= partial_min_s:
-                    self._last_partial_translate_t = now
-                    self._pending.put(("partial", original_caption))
+            now = time.monotonic()
+            blocked = now < self._google_block_until
+            since = (now - self._lc_sent_t) if self._lc_sent_t else 1e9
+            if should_enqueue_caption(
+                new_norm=self._lc_hold_norm,
+                last_norm=self._lc_sent_norm,
+                since_last_s=since,
+                min_interval_s=partial_min_s,
+                blocked=blocked,
+            ):
+                self._pending.put((self._lc_hold_kind, self._lc_hold_text))
+                self._lc_sent_norm = self._lc_hold_norm
+                self._lc_sent_t = now
+                self._last_partial_translate_t = now
+            elif (
+                not blocked
+                and idle_count == max_idle
+                and self._lc_hold_norm
+                and self._lc_hold_norm == self._lc_sent_norm
+                and not self._lc_stable_queued
+            ):
+                # Text already went to the API. This only commits the log line.
+                self._pending.put(("stable", self._lc_hold_text))
+                self._lc_stable_queued = True
 
             time.sleep(sleep_s)
 
@@ -984,6 +1220,19 @@ class CaptionService:
             if not text:
                 continue
 
+            if time.monotonic() < self._google_block_until:
+                continue
+
+            norm = _normalize_for_match(text)
+            if norm and norm == self._last_api_norm:
+                # Frozen caption (paused video). Do not call Google again.
+                if kind == "stable":
+                    try:
+                        self._commit_open_to_log()
+                    except Exception:
+                        pass
+                continue
+
             # New utterance while we still have an open uncommitted block?
             if self._open_src and not is_same_utterance(self._open_src, text):
                 self._commit_open_to_log()
@@ -996,6 +1245,7 @@ class CaptionService:
             ) and kind in ("stable", "final"):
                 continue
 
+            self._last_api_norm = norm
             self._emit(original=text, status="translating")
             err_msg = None
             try:
@@ -1004,9 +1254,23 @@ class CaptionService:
                     text, allow_force=(kind == "stable")
                 )
             except Exception as exc:
-                translated = f"[ERROR] {exc}"
-                from_cache = False
+                from .translate import is_google_rate_limit
+
                 err_msg = str(exc)
+                if is_google_rate_limit(err_msg):
+                    backoff = float(
+                        getattr(self.cfg, "LIVE_CAPTIONS_RATE_LIMIT_BACKOFF_S", 20)
+                        or 20
+                    )
+                    self._google_block_until = time.monotonic() + backoff
+                    self._drain_pending()
+                    err_msg = (
+                        f"Google limitou as legendas (máx. 5/s). "
+                        f"Pausa de {backoff:.0f}s sem novas chamadas. "
+                        "A mesma frase parada não será reenviada."
+                    )
+                translated = f"[ERROR] {err_msg}"
+                from_cache = False
                 self._emit(
                     original=text,
                     translated=translated,
@@ -1032,6 +1296,14 @@ class CaptionService:
                 err_msg is not None and kind in ("stable", "final")
             ):
                 self._commit_open_to_log()
+
+    def _drain_pending(self) -> None:
+        """Drop queued caption lines so a 429 is not followed by a burst."""
+        while True:
+            try:
+                self._pending.get_nowait()
+            except queue.Empty:
+                break
 
     @staticmethod
     def _unpack_pending(item) -> tuple[str, str]:

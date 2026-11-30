@@ -74,12 +74,25 @@ def normalize_mymemory_lang(code: str) -> str:
     return aliases.get(base, aliases.get(c, f"{base}-{base.upper()}"))
 
 
+def is_google_rate_limit(text: str) -> bool:
+    """True for deep_translator's Google 5 req/s (or 429) message."""
+    low = (text or "").lower()
+    return (
+        "too many requests" in low
+        or "many requests" in low
+        or "5 requests per second" in low
+        or "429" in low
+    )
+
+
 def _looks_like_translator_garbage(text: str) -> bool:
     """True for Google error pages / empty junk returned as 'translation'."""
     t = (text or "").strip()
     if not t:
         return True
     low = t.lower()
+    if is_google_rate_limit(low):
+        return True
     markers = (
         "error 500",
         "server error",
@@ -125,19 +138,24 @@ class Translator:
             return ""
 
         errors: list[str] = []
+        rate_limited = False
 
         # 1) Google
         try:
             result = self._translator.translate(text)
             out = (result or "").strip()
-            if out and not _looks_like_translator_garbage(out):
+            if out and is_google_rate_limit(out):
+                rate_limited = True
+                errors.append(f"google: {out[:80]}")
+            elif out and not _looks_like_translator_garbage(out):
                 return out
-            if out:
+            elif out:
                 errors.append(f"google garbage: {out[:60]}")
             else:
                 errors.append("google empty")
         except Exception as exc:
             errors.append(f"google: {exc}")
+            rate_limited = rate_limited or is_google_rate_limit(str(exc))
 
         # 2) MyMemory (often works when Google scrape is down)
         try:
@@ -151,14 +169,15 @@ class Translator:
         except Exception as exc:
             errors.append(f"mymemory: {exc}")
 
-        # 3) Google again with source=auto (sometimes recovers)
-        try:
-            alt = GoogleTranslator(source="auto", target=self._tgt).translate(text)
-            out = (alt or "").strip()
-            if out and not _looks_like_translator_garbage(out):
-                return out
-        except Exception as exc:
-            errors.append(f"google-auto: {exc}")
+        # A second Google call (source=auto) on a 429 makes the ban worse.
+        if not rate_limited:
+            try:
+                alt = GoogleTranslator(source="auto", target=self._tgt).translate(text)
+                out = (alt or "").strip()
+                if out and not _looks_like_translator_garbage(out):
+                    return out
+            except Exception as exc:
+                errors.append(f"google-auto: {exc}")
 
         detail = " | ".join(errors[:3]) if errors else "unknown"
         raise TranslationError(
