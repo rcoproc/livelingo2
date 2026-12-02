@@ -1449,6 +1449,29 @@ def load_chunks_for_warmup(limit=5000, origin=None):
     return out
 
 
+def load_all_heard_texts():
+    """Heard phrases from every session.
+
+    The translated column is not read. Callers count the words and keep
+    only the most frequent ones for the typed line. A missing database
+    stays missing: this lookup does not create the file.
+    """
+    if not os.path.isfile(DB_PATH):
+        return []
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT heard_text FROM chunks
+            WHERE heard_text IS NOT NULL AND TRIM(heard_text) != ''
+            """
+        )
+        return [row[0] for row in cursor.fetchall() if row and row[0]]
+    finally:
+        conn.close()
+
+
 def _chunk_origin_from_timing(timing_json) -> str:
     """Return 'livecaptions' or 'voice' from chunks.timing_json."""
     if not timing_json:

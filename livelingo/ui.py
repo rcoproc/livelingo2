@@ -70,6 +70,33 @@ def get_pipeline_stage_sink():
     return _pipeline_stage_sink
 
 
+_caption_sink = None
+
+
+def set_caption_sink(sink):
+    """Live caption row for the web page. ``sink(n, heard, translated, panel)``."""
+    global _caption_sink
+    with _print_lock:
+        _caption_sink = sink
+
+
+def caption_pair(n, heard, translated, panel="lc") -> bool:
+    """
+    Update one caption row in place.
+
+    Returns True when a page sink received it. The TUI log is left alone so a
+    growing Windows caption does not append a new block on every word.
+    """
+    cb = _caption_sink
+    if cb is None:
+        return False
+    try:
+        cb(n, heard or "", translated or "", panel or "lc")
+    except Exception:
+        return False
+    return True
+
+
 def pipeline_stage(stage: str, **meta):
     """
     Notify the TUI of a VOZ pipeline step (non-blocking, best-effort).

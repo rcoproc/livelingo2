@@ -64,20 +64,15 @@ def caption_lang_pair(config) -> tuple[str, str]:
     """
     Source/target for Live Captions translation.
 
-    Default: **invert** voice pair so inbound captions match what you hear
-    (e.g. voice BR→EN ⇒ captions EN→BR).
+    The default is always English → Portuguese. The mic (Escuta) keeps
+    SOURCE_LANG → TARGET_LANG, including a voice swap. Both
+    LIVE_CAPTIONS_SOURCE_LANG and LIVE_CAPTIONS_TARGET_LANG override this.
     """
     src_o = (getattr(config, "LIVE_CAPTIONS_SOURCE_LANG", None) or "").strip()
     tgt_o = (getattr(config, "LIVE_CAPTIONS_TARGET_LANG", None) or "").strip()
     if src_o and tgt_o:
         return src_o.lower(), tgt_o.lower()
-
-    voice_src = (getattr(config, "SOURCE_LANG", "en") or "en").lower()
-    voice_tgt = (getattr(config, "TARGET_LANG", "pt") or "pt").lower()
-    invert = bool(getattr(config, "LIVE_CAPTIONS_INVERT_LANGS", True))
-    if invert:
-        return voice_tgt, voice_src
-    return voice_src, voice_tgt
+    return "en", "pt"
 
 
 class _CfgLangProxy:
@@ -305,6 +300,342 @@ def is_same_utterance(prev: str, curr: str, threshold: float = 0.55) -> bool:
     return min(len(pw), len(cw)) >= take
 
 
+# ã/õ are Portuguese. ç also appears in French, so it does not decide alone.
+_PT_ONLY_LETTER = re.compile(r"[ãõ]")
+_PT_ACCENT = re.compile(r"[áéíóúàâêôãõ]")
+_PT_SUFFIX = re.compile(r"(?:ção|ções|mente|arei|aremos|avam)$", re.IGNORECASE)
+_CAPTION_WORD = re.compile(r"[0-9A-Za-zÀ-ÿ]+")
+# Closed class that is rare in English and in Spanish. Not a dictionary:
+# a short unmarked fragment stays on the translator.
+_PT_PROOF = frozenset(
+    {
+        "não",
+        "nao",
+        "você",
+        "voce",
+        "vocês",
+        "voces",
+        "neste",
+        "nesta",
+        "nesse",
+        "nessa",
+        "deste",
+        "desta",
+        "desse",
+        "dessa",
+        "naquele",
+        "naquela",
+        "naqueles",
+        "naquelas",
+        "também",
+        "tambem",
+        "isso",
+        "obrigado",
+        "obrigada",
+        "então",
+        "entao",
+        "estão",
+        "estao",
+        "são",
+        "sao",
+        "uma",
+        "seu",
+        "sua",
+        "seus",
+        "suas",
+        "meu",
+        "minha",
+        "meus",
+        "minhas",
+        "pelo",
+        "pela",
+        "pelos",
+        "pelas",
+        "numa",
+        "dele",
+        "dela",
+        "deles",
+        "delas",
+        "nele",
+        "nela",
+        "aqui",
+        "hoje",
+        "ainda",
+        "muito",
+        "fazer",
+        "feito",
+        "nossa",
+        "nosso",
+        "nossas",
+        "nossos",
+        "gente",
+        "vou",
+        "vai",
+        "vamos",
+        "tem",
+        "têm",
+        "foi",
+        "pode",
+        "podem",
+        "coisa",
+        "coisas",
+        "tudo",
+        "todos",
+        "todas",
+        "maneira",
+        "maneiras",
+        "prática",
+        "práticas",
+        "pratica",
+        "praticas",
+    }
+)
+_EN_PROOF = frozenset(
+    {
+        "the",
+        "and",
+        "you",
+        "that",
+        "this",
+        "with",
+        "for",
+        "from",
+        "have",
+        "has",
+        "was",
+        "were",
+        "are",
+        "but",
+        "not",
+        "what",
+        "when",
+        "where",
+        "how",
+        "they",
+        "their",
+        "your",
+        "will",
+        "would",
+        "could",
+        "should",
+        "about",
+        "there",
+        "here",
+        "just",
+        "like",
+        "hello",
+        "thanks",
+        "please",
+        "today",
+        "everyone",
+        "welcome",
+        "show",
+        "going",
+        "want",
+        "because",
+        "which",
+        "into",
+        "than",
+        "then",
+        "them",
+        "these",
+        "those",
+        "our",
+        "been",
+        "can",
+        "need",
+        "who",
+        "why",
+        "yes",
+        "yeah",
+        "we",
+        "he",
+        "she",
+        "to",
+        "of",
+        "in",
+        "on",
+        "is",
+        "be",
+        "an",
+        "or",
+        "if",
+    }
+)
+
+
+def _caption_target_is_portuguese(lang: str) -> bool:
+    code = (lang or "").strip().lower().replace("_", "-")
+    return code == "pt" or code.startswith("pt-") or code == "br"
+
+
+def looks_like_portuguese(text: str) -> bool:
+    """
+    True when a caption is already Portuguese.
+
+    English (including an English line that only mentions São Paulo) stays
+    False so it still goes through the translator. A short fragment with no
+    Portuguese marker also stays False.
+    """
+    raw = text or ""
+    words = [w.lower() for w in _CAPTION_WORD.findall(raw) if not w.isdigit()]
+    if not words:
+        return False
+    pt = sum(1 for w in words if w in _PT_PROOF)
+    en = sum(1 for w in words if w in _EN_PROOF)
+    only_pt = _PT_ONLY_LETTER.search(raw) is not None
+    if en >= 2 and pt == 0:
+        return False
+    if en >= 1 and pt == 0 and not only_pt:
+        return False
+    if only_pt and en == 0:
+        return True
+    if pt >= 2 and en == 0:
+        return True
+    if pt >= 1 and en == 0 and _PT_ACCENT.search(raw) and len(words) >= 2:
+        return True
+    if en == 0 and len(words) >= 4 and any(_PT_SUFFIX.search(w) for w in words):
+        return True
+    if pt >= 1 and en == 0 and len(words) == 1 and len(words[0]) >= 5:
+        return True
+    return False
+
+
+def caption_is_ready_portuguese(text: str, target_lang: str) -> bool:
+    """Windows text can replace a translation only when the target is Portuguese."""
+    if not _caption_target_is_portuguese(target_lang):
+        return False
+    return looks_like_portuguese(text)
+
+
+def _lang_code(lang: str) -> str:
+    code = (lang or "").strip().lower().replace("_", "-")
+    if code == "br" or code.startswith("pt"):
+        return "pt"
+    if code.startswith("en"):
+        return "en"
+    return code
+
+
+def looks_like_english(text: str) -> bool:
+    """True when a caption is English and not already Portuguese."""
+    raw = text or ""
+    if looks_like_portuguese(raw):
+        return False
+    words = [w.lower() for w in _CAPTION_WORD.findall(raw) if not w.isdigit()]
+    if len(words) < 3:
+        return False
+    en = sum(1 for w in words if w in _EN_PROOF)
+    if en >= 2:
+        return True
+    if en >= 1 and len(words) >= 5:
+        return True
+    return False
+
+
+def caption_direction(src: str, tgt: str, text: str) -> tuple[str, str]:
+    """
+    Direction for this scraped line.
+
+    The configured pair follows the voice swap. Windows often stays in
+    English, so a pt→en pair would ask Groq to translate English into
+    English and the page shows "devolveu o mesmo texto". A line that is
+    not Portuguese is then translated en→pt. A real Portuguese line keeps
+    the configured pair.
+    """
+    src_c = _lang_code(src)
+    tgt_c = _lang_code(tgt)
+    if not src_c or not tgt_c or src_c == tgt_c:
+        return src, tgt
+    if looks_like_portuguese(text):
+        return src, tgt
+    if tgt_c == "en" and src_c != "en":
+        if looks_like_english(text) or _utf8_len(text or "") >= SHORT_THRESHOLD:
+            return tgt, src
+    return src, tgt
+
+
+def caption_rate_blocked(
+    *,
+    now: float,
+    block_until: float,
+    text: str,
+    target_lang: str,
+) -> bool:
+    """Google cooldown blocks API captions. Portuguese from Windows does not wait."""
+    if now >= block_until:
+        return False
+    return not caption_is_ready_portuguese(text, target_lang)
+
+
+# How often a growing Portuguese caption is pushed to the page.
+# The longer wait is only for lines that still call Groq or Google.
+_WINDOWS_PT_INTERVAL_S = 0.2
+
+
+def caption_payload(full_text: str, latest: str, target_lang: str) -> str:
+    """
+    Text to show for this scrape.
+
+    Windows Legenda Instantânea already in Portuguese is the whole block on
+    screen. English captions stay on the last sentence, which is what the
+    translator receives.
+    """
+    full = (full_text or "").strip()
+    tail = (latest or "").strip()
+    if caption_is_ready_portuguese(full, target_lang):
+        return full
+    return tail
+
+
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?。？！])\s+")
+
+
+def _translation_landed(text: str) -> bool:
+    """True when the other column already has a real translation."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    if cleaned.startswith("[ERROR]") or cleaned.startswith("[!"):
+        return False
+    return True
+
+
+def caption_lines_to_show(full_text: str, target_lang: str) -> list[str]:
+    """
+    Lines from one CaptionsTextBlock scrape.
+
+    Portuguese from Windows is the whole block. English is each finished
+    sentence plus the live tail. A false period ("The item." growing into
+    "The item that we discussed") stays one line. A finished piece shorter
+    than SHORT_THRESHOLD is dropped. The live tail stays when it has at
+    least four characters, so a short start can still grow in place.
+    """
+    full = (full_text or "").strip()
+    if not full:
+        return []
+    if caption_is_ready_portuguese(full, target_lang):
+        return [full]
+    parts = [p.strip() for p in _SENTENCE_BREAK.split(full) if p and p.strip()]
+    if not parts:
+        return []
+    merged: list[str] = []
+    for part in parts:
+        if merged and is_same_utterance(merged[-1], part):
+            if len(part) >= len(merged[-1]):
+                merged[-1] = part
+            continue
+        merged.append(part)
+    out: list[str] = []
+    last = len(merged) - 1
+    for index, part in enumerate(merged):
+        limit = 4 if index == last else SHORT_THRESHOLD
+        if _utf8_len(part) < limit:
+            continue
+        out.append(part)
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Win32 helpers
 # --------------------------------------------------------------------------- #
@@ -334,6 +665,34 @@ def rect_needs_onscreen_fix(x: int, y: int, width: int, height: int) -> bool:
     if x <= MINIMIZE_POISON or y <= MINIMIZE_POISON:
         return True
     return False
+
+
+def caption_window_action(
+    x: int, y: int, width: int, height: int, *, hide: bool
+) -> str:
+    """Where the Live Captions window should sit.
+
+    ``park`` — the caller asked to hide it. The off-screen park stays a
+    deliberate hide, not a broken rectangle.
+    ``restore`` — minimized, tiny, or parked far left (the old -2400 spot).
+    Windows stops drawing Legenda Instantânea there, so the scrape goes empty.
+    A normal left monitor (around -1920) is left alone.
+    ``keep`` — already on a screen.
+    """
+    if hide:
+        return "park"
+    if rect_needs_onscreen_fix(x, y, width, height):
+        return "restore"
+    # The old hide used MoveWindow(-2400, 80, 640, 180). Match that size so a
+    # real window on a monitor further left (x around -2560) is not pulled in.
+    parked = (
+        x <= -2200
+        and abs(width - PARK_W) <= 80
+        and abs(height - PARK_H) <= 40
+    )
+    if parked or y <= -2200:
+        return "restore"
+    return "keep"
 
 
 def relaunch_decision(
@@ -420,7 +779,7 @@ class LiveCaptionsReader:
         except Exception:
             return 0
 
-    def launch(self, hide: bool = True, timeout_s: float = 15.0) -> None:
+    def launch(self, hide: bool = False, timeout_s: float = 15.0) -> None:
         """
         Attach to a running Live Captions window, or start one.
 
@@ -589,7 +948,7 @@ class LiveCaptionsReader:
             )
 
     def _prepare_window(self, hide: bool) -> None:
-        """Undo a previous minimize, wait for the text block, then park."""
+        """Undo a previous minimize, then park only when hide was asked."""
         self._text_block = None
         hwnd = self.hwnd
         if hwnd:
@@ -600,11 +959,28 @@ class LiveCaptionsReader:
                 pass
         self._hidden = False
         self._fix_window_geometry()
-        self._wait_text_block(4.0)
-        if hide:
+        got = self._window_rect()
+        if got is None:
+            action = "park" if hide else "keep"
+        else:
+            action = caption_window_action(*got, hide=hide)
+        if action == "park":
             self.hide()
+        elif action == "restore":
+            self.restore()
         else:
             self._hidden = False
+        self._wait_text_block(4.0)
+
+    def ensure_visible(self) -> None:
+        """Bring a parked window back. An explicit [lc hide] stays parked."""
+        if self._hidden:
+            return
+        got = self._window_rect()
+        if not got:
+            return
+        if caption_window_action(*got, hide=False) == "restore":
+            self.place_onscreen(focus=False)
 
     def _wait_text_block(self, timeout_s: float) -> bool:
         """True once CaptionsTextBlock answers. Does not relaunch."""
@@ -630,7 +1006,8 @@ class LiveCaptionsReader:
         except Exception:
             pass
 
-    def restore(self) -> None:
+    def place_onscreen(self, *, focus: bool) -> None:
+        """Move the window back. Focus only when the user asked to see it."""
         hwnd = self.hwnd
         if not hwnd and not self._reattach():
             return
@@ -645,10 +1022,14 @@ class LiveCaptionsReader:
                 hwnd, VISIBLE_X, VISIBLE_Y, VISIBLE_W, VISIBLE_H, True
             )
             user32.ShowWindow(hwnd, _SW_SHOW)
-            user32.SetForegroundWindow(hwnd)
+            if focus:
+                user32.SetForegroundWindow(hwnd)
             self._hidden = False
         except Exception:
             pass
+
+    def restore(self) -> None:
+        self.place_onscreen(focus=True)
 
     def is_hidden(self) -> bool:
         return self._hidden
@@ -759,7 +1140,14 @@ class CaptionService:
         self._open_src = ""
         self._open_tgt = ""
         self._open_from_cache = False
+        self._open_direct = False
+        self._open_n = 0
+        self._open_chunk = 0
+        self._windows_persisted = False
+        self._last_was_direct = False
         self._last_logged_src = ""
+        self._last_logged_n = 0
+        self._last_logged_chunk = 0
         self._lc_seq = 0
         self._last_partial_translate_t = 0.0
         self._lc_hold_norm = ""
@@ -769,6 +1157,15 @@ class CaptionService:
         self._lc_sent_t = 0.0
         self._lc_stable_queued = False
         self._last_api_norm = ""
+        self._caption_on_page = False
+        self._needs_page_retry = False
+        self._flushed_norms: list[str] = []
+        self._flushed_set: set[str] = set()
+        self._lc_sent_text = ""
+        self._direction_translators: dict[tuple[str, str], object] = {}
+        self._active_cap_src = ""
+        self._active_cap_tgt = ""
+        self._visible_check_t = 0.0
         self._google_block_until = 0.0
         self._local_chunk_cursor = 0  # fallback when no pipeline
         self._last_translate_s = 0.0
@@ -869,29 +1266,42 @@ class CaptionService:
         except Exception:
             pass
         try:
-            hide = bool(getattr(self.cfg, "LIVE_CAPTIONS_HIDE_WINDOW", True))
-            # Leave LiveCaptions running unless configured to kill
+            hide = bool(getattr(self.cfg, "LIVE_CAPTIONS_HIDE_WINDOW", False))
+            # Leave LiveCaptions running unless configured to kill.
+            # When we are not hiding it, put the window back on screen so
+            # quitting LiveLingo does not leave Legenda Instantânea parked.
             if bool(getattr(self.cfg, "LIVE_CAPTIONS_KILL_ON_EXIT", False)):
                 self._reader.kill()
-            elif hide:
-                # keep process; just leave hidden
-                pass
+            elif not hide:
+                self._reader.restore()
         except Exception:
             pass
         self._status = "stopped"
         self._emit(status="stopped")
 
     def pause(self) -> None:
+        """Stop reading and take the Windows caption window off the screen."""
         self._paused = True
         try:
             self._commit_open_to_log()
         except Exception:
             pass
+        try:
+            self._reader.hide()
+        except Exception:
+            pass
         self._emit(status="paused", paused=True)
 
     def resume(self) -> None:
+        """Read again. Bring the window back unless the user parks it on purpose."""
+        hide_pref = bool(getattr(self.cfg, "LIVE_CAPTIONS_HIDE_WINDOW", False))
+        if not hide_pref:
+            try:
+                self._reader.restore()
+            except Exception:
+                pass
         self._paused = False
-        self._emit(status="running", paused=False)
+        self._emit(status="running", paused=False, error=None)
 
     def toggle_pause(self) -> bool:
         if self._paused:
@@ -974,7 +1384,7 @@ class CaptionService:
         self._emit(status=status, error=error)
 
     def _bootstrap(self) -> None:
-        hide = bool(getattr(self.cfg, "LIVE_CAPTIONS_HIDE_WINDOW", True))
+        hide = bool(getattr(self.cfg, "LIVE_CAPTIONS_HIDE_WINDOW", False))
         try:
             self._reader.launch(hide=hide)
         except Exception as exc:
@@ -989,16 +1399,21 @@ class CaptionService:
         pair = f"{src.upper()}→{tgt.upper()}"
         ui.info(
             f"LiveCaptions ON — scrape OK · traduz {pair} "
-            f"(par independente da voz; invert="
-            f"{bool(getattr(self.cfg, 'LIVE_CAPTIONS_INVERT_LANGS', True))}).",
+            "(legenda fixa; a escuta segue o par da voz).",
             indent=0,
             panel="app",
         )
         ui.dim(
             "Dica: idioma de fala no LiveCaptions (⚙️ Windows) deve bater com "
-            f"LC source ({src}). A janela do Windows fica fora da tela "
-            "(não minimiza — minimizar apagava o texto). "
-            "[lc show] traz ela de volta · [lc hide] estaciona de novo.",
+            f"LC source ({src}). A janela do Windows fica na tela, para a "
+            "Legenda Instantânea continuar desenhando. "
+            "[lc hide] estaciona · [lc show] traz de volta.",
+            indent=0,
+            panel="app",
+        )
+        ui.dim(
+            "Legenda Instantânea já em português entra direto na tradução, "
+            "sem Groq nem Google. Legenda em inglês continua no tradutor.",
             indent=0,
             panel="app",
         )
@@ -1017,10 +1432,8 @@ class CaptionService:
         """
         Scrape captions → pending queue.
 
-        Emits:
-          ("partial", text) — growing revision (panel only after translate)
-          ("stable", text)  — idle/no growth → candidate to **log once**
-          ("final", text)   — EOS boundary + not a micro-false-period spam
+        The page sees each scraped line before the translator returns.
+        A paragraph Windows replaces is queued with its row number.
 
         Queue is coalesced in translate loop (latest wins for same lineage).
         """
@@ -1037,6 +1450,13 @@ class CaptionService:
             if self._paused:
                 time.sleep(0.1)
                 continue
+            now_vis = time.monotonic()
+            if now_vis >= self._visible_check_t:
+                self._visible_check_t = now_vis + 2.0
+                try:
+                    self._reader.ensure_visible()
+                except Exception:
+                    pass
             try:
                 if not self._reader.alive():
                     decision = relaunch_decision(
@@ -1063,7 +1483,7 @@ class CaptionService:
                     )
                     try:
                         hide = bool(
-                            getattr(self.cfg, "LIVE_CAPTIONS_HIDE_WINDOW", True)
+                            getattr(self.cfg, "LIVE_CAPTIONS_HIDE_WINDOW", False)
                         )
                         self._reader.launch(hide=hide)
                         self._error = None
@@ -1083,97 +1503,255 @@ class CaptionService:
                 time.sleep(0.2)
                 continue
 
-            had_error = bool(self._error)
-            if had_error:
-                self._error = None
-
-            if not full_text:
-                if had_error:
-                    self._emit(status="running", error=None)
-                time.sleep(sleep_s)
-                continue
-
-            full_text = preprocess_captions(full_text)
-
-            # Last sentence (partial or complete)
-            if _ends_with_eos(full_text):
-                last_eos = _last_eos_index(full_text[:-1])
-            else:
-                last_eos = _last_eos_index(full_text)
-            latest = full_text[last_eos + 1 :]
-
-            # Extend short last sentence with previous
-            if last_eos > 0 and _utf8_len(latest) < SHORT_THRESHOLD:
-                prev = _last_eos_index(full_text[:last_eos])
-                latest = full_text[prev + 1 :]
-                last_eos = prev
-
-            live_display = shorten_display(latest)
-            if time.monotonic() < self._google_block_until:
-                # Keep the rate-limit line on the strip; don't clear it every poll.
-                if live_display != (self._last_live or ""):
-                    self._emit(original_live=live_display, status="error")
-            else:
-                self._emit(original_live=live_display, status="running", error=None)
-
-            # Prefer full latest line (including mid-stream growth), not only
-            # truncated-at-first-EOS — LiveCaptions rewrites the whole phrase.
-            to_translate = (latest or "").strip()
-            if not to_translate:
-                time.sleep(sleep_s)
-                continue
-
-            norm = _normalize_for_match(to_translate)
-            if not norm or _utf8_len(to_translate) < SHORT_THRESHOLD:
-                time.sleep(sleep_s)
-                continue
-
-            prev_norm = _normalize_for_match(original_caption)
-            if norm != prev_norm:
-                prev_cap = original_caption
-                original_caption = to_translate
-                idle_count = 0
-                grew = bool(prev_cap) and is_same_utterance(prev_cap, to_translate)
-                # A period used to enqueue immediately (one Google call per
-                # poll). Same interval as a growing partial.
-                if _ends_with_eos(to_translate) and not grew:
-                    hold_kind = "final"
-                else:
-                    hold_kind = "partial"
-                self._lc_hold_norm = norm
-                self._lc_hold_text = to_translate
-                self._lc_hold_kind = hold_kind
-                self._lc_stable_queued = False
-            else:
-                idle_count += 1
-                original_caption = to_translate
-
-            now = time.monotonic()
-            blocked = now < self._google_block_until
-            since = (now - self._lc_sent_t) if self._lc_sent_t else 1e9
-            if should_enqueue_caption(
-                new_norm=self._lc_hold_norm,
-                last_norm=self._lc_sent_norm,
-                since_last_s=since,
-                min_interval_s=partial_min_s,
-                blocked=blocked,
-            ):
-                self._pending.put((self._lc_hold_kind, self._lc_hold_text))
-                self._lc_sent_norm = self._lc_hold_norm
-                self._lc_sent_t = now
-                self._last_partial_translate_t = now
-            elif (
-                not blocked
-                and idle_count == max_idle
-                and self._lc_hold_norm
-                and self._lc_hold_norm == self._lc_sent_norm
-                and not self._lc_stable_queued
-            ):
-                # Text already went to the API. This only commits the log line.
-                self._pending.put(("stable", self._lc_hold_text))
-                self._lc_stable_queued = True
-
+            try:
+                idle_count, original_caption = self._ingest_caption_text(
+                    full_text,
+                    idle_count,
+                    original_caption,
+                    partial_min_s,
+                    max_idle,
+                )
+            except Exception as exc:
+                self._note_scrape("running", str(exc))
             time.sleep(sleep_s)
+
+    def _ingest_caption_text(
+        self,
+        full_text: str,
+        idle_count: int,
+        original_caption: str,
+        partial_min_s: float,
+        max_idle: int,
+    ) -> tuple[int, str]:
+        """Show the scrape now, and queue a paragraph the window replaces."""
+        had_error = bool(self._error)
+        if had_error:
+            self._error = None
+
+        if not full_text:
+            if had_error:
+                self._emit(status="running", error=None)
+            return idle_count, original_caption
+
+        full_text = preprocess_captions(full_text)
+        lines = caption_lines_to_show(full_text, self._caption_tgt)
+        if not lines:
+            if had_error:
+                self._emit(status="running", error=None)
+            return idle_count, original_caption
+
+        if caption_is_ready_portuguese(lines[0], self._caption_tgt):
+            return self._ingest_portuguese_block(
+                lines[0], idle_count, original_caption, max_idle
+            )
+
+        # Sentences Windows already closed must not wait for the live tail.
+        for sentence in lines[:-1]:
+            self._flush_caption_line(sentence)
+        tail = lines[-1]
+        if (
+            self._open_src
+            and not self._open_direct
+            and not is_same_utterance(self._open_src, tail)
+        ):
+            self._flush_caption_line(self._open_src)
+
+        self._preview_english(tail)
+        norm = _normalize_for_match(tail)
+        if norm != _normalize_for_match(original_caption):
+            original_caption = tail
+            idle_count = 0
+            self._lc_stable_queued = False
+        else:
+            idle_count += 1
+            original_caption = tail
+        self._enqueue_live_translation(
+            tail, idle_count, max_idle, partial_min_s
+        )
+        return idle_count, original_caption
+
+    def _ingest_portuguese_block(
+        self,
+        text: str,
+        idle_count: int,
+        original_caption: str,
+        max_idle: int,
+    ) -> tuple[int, str]:
+        """Portuguese from Windows is the translation. Paint it on this poll."""
+        text = (text or "").strip()
+        norm = _normalize_for_match(text)
+        changed = bool(norm) and norm != _normalize_for_match(original_caption)
+        if changed:
+            original_caption = text
+            idle_count = 0
+            self._lc_stable_queued = False
+            try:
+                self._publish_windows_portuguese(text, final=False)
+            except Exception:
+                pass
+        else:
+            idle_count += 1
+            original_caption = text
+        now = time.monotonic()
+        since = (now - self._lc_sent_t) if self._lc_sent_t else 1e9
+        if norm and norm != self._lc_sent_norm and (
+            changed or since >= _WINDOWS_PT_INTERVAL_S
+        ):
+            self._pending.put(("partial", text, int(self._open_n or 0)))
+            self._lc_sent_norm = norm
+            self._lc_sent_text = text
+            self._lc_sent_t = now
+            self._last_partial_translate_t = now
+        elif (
+            idle_count == max_idle
+            and norm
+            and norm == self._lc_sent_norm
+            and not self._lc_stable_queued
+        ):
+            self._pending.put(("stable", text, int(self._open_n or 0)))
+            self._lc_stable_queued = True
+        return idle_count, original_caption
+
+    def _preview_english(self, text: str) -> None:
+        """Paint the scraped English line before Groq or Google return."""
+        text = (text or "").strip()
+        if _utf8_len(text) < 4:
+            return
+        same = (
+            bool(self._open_n)
+            and bool(self._open_src)
+            and not self._open_direct
+            and is_same_utterance(self._open_src, text)
+        )
+        if same and text == self._open_src and self._caption_on_page:
+            return
+        if same:
+            if len(text) > len(self._open_src):
+                self._open_src = text
+            heard = self._open_src
+            tgt = self._open_tgt if _translation_landed(self._open_tgt) else ""
+        else:
+            with self._lock:
+                self._lc_seq += 1
+                n = self._lc_seq
+            self._open_n = n
+            self._open_src = text
+            self._open_tgt = ""
+            self._open_direct = False
+            self._open_from_cache = False
+            self._open_chunk = 0
+            self._windows_persisted = False
+            self._caption_on_page = False
+            heard = text
+            tgt = ""
+        blocked = time.monotonic() < self._google_block_until
+        payload: dict = {
+            "original": heard,
+            "translated": tgt,
+            "original_live": shorten_display(heard),
+            "status": "error" if blocked else "running",
+        }
+        if not blocked:
+            payload["error"] = None
+        self._emit(**payload)
+        # Preview must not set _last_api_norm. That flag means the API ran.
+        self._paint_caption_row(heard, tgt, log=False, retry_if_hidden=True)
+
+    def _flush_caption_line(self, text: str) -> None:
+        """Keep a paragraph Windows replaced, and translate it on its own row."""
+        text = (text or "").strip()
+        norm = _normalize_for_match(text)
+        if not norm or _utf8_len(text) < 4:
+            return
+        if norm in self._flushed_set:
+            return
+        if (
+            self._open_n
+            and self._open_src
+            and not self._open_direct
+            and is_same_utterance(self._open_src, text)
+        ):
+            if len(text) > len(self._open_src):
+                self._open_src = text
+            heard = self._open_src
+            n = int(self._open_n)
+            tgt = self._open_tgt if _translation_landed(self._open_tgt) else ""
+            self._paint_caption_row(heard, tgt, log=False, retry_if_hidden=True)
+            self._open_n = 0
+            self._open_src = ""
+            self._open_tgt = ""
+            self._open_from_cache = False
+            self._open_direct = False
+            self._caption_on_page = False
+            queued = heard
+        else:
+            with self._lock:
+                self._lc_seq += 1
+                n = self._lc_seq
+            queued = text
+            try:
+                ui.caption_pair(n, text, "", panel="lc")
+            except Exception:
+                pass
+        self._flushed_set.add(norm)
+        self._flushed_norms.append(norm)
+        if len(self._flushed_norms) > 80:
+            self._flushed_norms = self._flushed_norms[-80:]
+            self._flushed_set = set(self._flushed_norms)
+        self._pending.put(("final", queued, n))
+
+    def _enqueue_live_translation(
+        self,
+        text: str,
+        idle_count: int,
+        max_idle: int,
+        partial_min_s: float,
+    ) -> None:
+        """First sight goes now. Growth waits out the partial interval."""
+        text = (self._open_src or text or "").strip()
+        norm = _normalize_for_match(text)
+        n = int(self._open_n or 0)
+        if not norm or not n or self._open_direct:
+            return
+        now = time.monotonic()
+        since = (now - self._lc_sent_t) if self._lc_sent_t else 1e9
+        same = bool(self._lc_sent_text) and is_same_utterance(
+            self._lc_sent_text, text
+        )
+        if not same:
+            self._pending.put(("partial", text, n))
+            self._lc_sent_norm = norm
+            self._lc_sent_text = text
+            self._lc_sent_t = now
+            self._lc_stable_queued = False
+            self._last_partial_translate_t = now
+            return
+        if norm != self._lc_sent_norm and since >= partial_min_s:
+            self._pending.put(("partial", text, n))
+            self._lc_sent_norm = norm
+            self._lc_sent_text = text
+            self._lc_sent_t = now
+            self._last_partial_translate_t = now
+            return
+        if (
+            idle_count == max_idle
+            and norm == self._lc_sent_norm
+            and not self._lc_stable_queued
+        ):
+            self._pending.put(("stable", text, n))
+            self._lc_stable_queued = True
+
+    def _longer_heard(self, text: str) -> str:
+        """A late short result must not replace a row that already grew."""
+        current = (self._open_src or "").strip()
+        incoming = (text or "").strip()
+        if (
+            current
+            and is_same_utterance(incoming, current)
+            and len(current) > len(incoming)
+        ):
+            return current
+        return incoming
 
     def _translate_loop(self) -> None:
         """
@@ -1191,111 +1769,286 @@ class CaptionService:
             if self._paused or self._stop.is_set():
                 continue
 
-            # Coalesce: drain queue, keep latest event (prefer stable/final)
-            kind, text = self._unpack_pending(item)
-            best_kind, best_text = kind, text
+            # Coalesce: drain queue, keep latest event (prefer stable/final).
+            # A different utterance is put back with its pinned row number.
+            kind, text, pinned_n = self._unpack_pending(item)
+            best_kind, best_text, best_n = kind, text, pinned_n
             while True:
                 try:
                     nxt = self._pending.get_nowait()
                 except queue.Empty:
                     break
-                k, t = self._unpack_pending(nxt)
+                k, t, n = self._unpack_pending(nxt)
                 if not t:
                     continue
-                # Prefer higher-priority kind if same lineage, else latest text
                 if is_same_utterance(best_text, t) or not best_text:
-                    if k in ("stable", "final") or best_kind == "partial":
-                        best_kind = k if k in ("stable", "final") else best_kind
-                    if len(t) >= len(best_text) or not is_same_utterance(best_text, t):
-                        best_text = t
                     if k in ("stable", "final"):
                         best_kind = k
+                    if len(t) >= len(best_text) or not best_text:
+                        best_text = t
+                        if n:
+                            best_n = n
+                    elif n and not best_n:
+                        best_n = n
                 else:
-                    # New utterance waiting — process current first, re-queue new
-                    self._pending.put((k, t))
+                    self._pending.put((k, t, n))
                     break
 
             text = (best_text or "").strip()
             kind = best_kind
             if not text:
                 continue
-
-            if time.monotonic() < self._google_block_until:
-                continue
-
-            norm = _normalize_for_match(text)
-            if norm and norm == self._last_api_norm:
-                # Frozen caption (paused video). Do not call Google again.
-                if kind == "stable":
-                    try:
-                        self._commit_open_to_log()
-                    except Exception:
-                        pass
-                continue
-
-            # New utterance while we still have an open uncommitted block?
-            if self._open_src and not is_same_utterance(self._open_src, text):
-                self._commit_open_to_log()
-
-            # Skip identical open (already translated)
-            if text == self._open_src and kind == "partial":
-                continue
-            if _normalize_for_match(text) == _normalize_for_match(
-                self._last_logged_src
-            ) and kind in ("stable", "final"):
-                continue
-
-            self._last_api_norm = norm
-            self._emit(original=text, status="translating")
-            err_msg = None
             try:
-                # Only consume [pc force] on stable commits (not mid-stream partials)
-                translated, from_cache = self._translate_with_cache(
-                    text, allow_force=(kind == "stable")
-                )
+                self._handle_pending_caption(kind, text, best_n)
             except Exception as exc:
-                from .translate import is_google_rate_limit
+                self._note_scrape("running", str(exc))
 
-                err_msg = str(exc)
-                if is_google_rate_limit(err_msg):
-                    backoff = float(
-                        getattr(self.cfg, "LIVE_CAPTIONS_RATE_LIMIT_BACKOFF_S", 20)
-                        or 20
-                    )
-                    self._google_block_until = time.monotonic() + backoff
-                    self._drain_pending()
-                    err_msg = (
-                        f"Google limitou as legendas (máx. 5/s). "
-                        f"Pausa de {backoff:.0f}s sem novas chamadas. "
-                        "A mesma frase parada não será reenviada."
-                    )
-                translated = f"[ERROR] {err_msg}"
-                from_cache = False
-                self._emit(
-                    original=text,
-                    translated=translated,
-                    status="error",
-                    error=err_msg,
-                )
+    def _handle_pending_caption(
+        self, kind: str, text: str, pinned_n: int = 0
+    ) -> None:
+        """
+        Update the open caption. Portuguese from Windows is the translation.
 
-            self._open_src = text
-            self._open_tgt = translated
-            self._open_from_cache = bool(from_cache)
-            if err_msg is None:
-                self._emit(
-                    original=text,
-                    translated=translated,
-                    status="running",
-                    error=None,
-                )
-
-            # Commit only on idle/stable — never on every growth/false EOS.
-            # New utterance already committed previous open above.
-            # Also commit errors so LC log shows Caption + [ERROR] (not Caption-only).
-            if kind == "stable" or (
-                err_msg is not None and kind in ("stable", "final")
+        English still goes through the caption translator. The source line is
+        painted before that call, on the row number pinned when it was scraped.
+        The Google cooldown does not hold a line Windows already wrote in
+        Portuguese, and it does not call the translator.
+        """
+        text = (text or "").strip()
+        if not text:
+            return
+        _, tgt_lang = self._ensure_lang_pair()
+        direct = caption_is_ready_portuguese(text, tgt_lang)
+        norm = _normalize_for_match(text)
+        if direct:
+            # Already on the page. A later pause must not open a second row
+            # and must not call the translator. If the first push missed the
+            # page, the same line is sent again.
+            if norm and norm == self._last_api_norm and self._caption_on_page:
+                return
+            if (
+                self._open_src
+                and not self._open_direct
+                and not is_same_utterance(self._open_src, text)
             ):
                 self._commit_open_to_log()
+            self._publish_windows_portuguese(
+                text, final=kind in ("stable", "final")
+            )
+            return
+        if caption_rate_blocked(
+            now=time.monotonic(),
+            block_until=self._google_block_until,
+            text=text,
+            target_lang=tgt_lang,
+        ):
+            self._show_source_only(text)
+            return
+
+        if norm and norm == self._last_api_norm:
+            # Frozen caption (paused video). Do not call the translator again.
+            if kind == "stable" and (
+                not pinned_n or not self._open_n or pinned_n == self._open_n
+            ):
+                try:
+                    self._commit_open_to_log()
+                except Exception:
+                    pass
+            return
+
+        pinned = int(pinned_n or 0)
+        translating_older = bool(
+            pinned and self._open_n and pinned != self._open_n
+        )
+        # New utterance while we still have an open uncommitted block?
+        # An older pinned row must not commit the paragraph now on screen.
+        if not translating_older:
+            if self._open_direct and self._open_src:
+                self._persist_windows_line(close=True)
+            elif self._open_src and not is_same_utterance(self._open_src, text):
+                self._commit_open_to_log()
+
+        # Preview already painted this source. Skip only when a real
+        # translation is already on that same row.
+        if (
+            not translating_older
+            and kind == "partial"
+            and text == self._open_src
+            and _translation_landed(self._open_tgt)
+        ):
+            return
+        if (
+            not translating_older
+            and _normalize_for_match(text)
+            == _normalize_for_match(self._last_logged_src)
+            and kind in ("stable", "final")
+        ):
+            return
+
+        if translating_older:
+            n = pinned
+            heard = text
+            held = ""
+        else:
+            heard = self._longer_heard(text)
+            n = pinned or int(self._open_n or 0)
+            if not n:
+                with self._lock:
+                    self._lc_seq += 1
+                    n = self._lc_seq
+            self._open_n = n
+            self._open_src = heard
+            self._open_direct = False
+            held = self._open_tgt if _translation_landed(self._open_tgt) else ""
+            if not held:
+                self._open_tgt = ""
+            self._emit(original=heard, translated=held, status="translating")
+        self._paint_on_n(n, heard, held)
+
+        self._needs_page_retry = False
+        self._last_api_norm = norm
+        err_msg = None
+        from_cache = False
+        try:
+            # Only consume [pc force] on stable commits (not mid-stream partials)
+            translated, from_cache = self._translate_with_cache(
+                text, allow_force=(kind == "stable")
+            )
+        except Exception as exc:
+            from .translate import is_google_rate_limit
+
+            err_msg = str(exc)
+            if is_google_rate_limit(err_msg):
+                backoff = float(
+                    getattr(self.cfg, "LIVE_CAPTIONS_RATE_LIMIT_BACKOFF_S", 20)
+                    or 20
+                )
+                self._google_block_until = time.monotonic() + backoff
+                self._drain_pending()
+                err_msg = (
+                    f"Google limitou as legendas (máx. 5/s). "
+                    f"Pausa de {backoff:.0f}s sem novas chamadas. "
+                    "A mesma frase parada não será reenviada."
+                )
+            translated = f"[ERROR] {err_msg}"
+            from_cache = False
+
+        if not translating_older and self._open_n not in (0, n):
+            translating_older = True
+            heard = text
+        if translating_older:
+            self._finish_displaced(
+                n,
+                heard,
+                translated or "",
+                from_cache=bool(from_cache),
+                err_msg=err_msg,
+                kind=kind,
+            )
+            return
+
+        heard = self._longer_heard(text)
+        self._open_n = n
+        self._open_src = heard
+        self._open_tgt = translated
+        self._open_from_cache = bool(from_cache)
+        self._open_direct = False
+        if err_msg is None:
+            self._emit(
+                original=heard,
+                translated=translated,
+                status="running",
+                error=None,
+            )
+        else:
+            self._emit(
+                original=heard,
+                translated=translated,
+                status="error",
+                error=err_msg,
+            )
+        self._paint_on_n(n, heard, translated or "")
+
+        # Commit only on idle/stable — never on every growth/false EOS.
+        # New utterance already committed previous open above.
+        # Also commit errors so LC log shows Caption + [ERROR] (not Caption-only).
+        if kind == "stable" or (
+            err_msg is not None and kind in ("stable", "final")
+        ):
+            self._commit_open_to_log()
+
+    def _paint_on_n(self, n: int, heard: str, translated: str) -> bool:
+        """Paint one caption row. Does not allocate a new number."""
+        if not n:
+            return False
+        try:
+            delivered = ui.caption_pair(int(n), heard, translated or "", panel="lc")
+        except Exception:
+            delivered = False
+        if self._open_n == n:
+            self._caption_on_page = bool(delivered)
+            self._needs_page_retry = not delivered
+        return bool(delivered)
+
+    def _finish_displaced(
+        self,
+        n: int,
+        heard: str,
+        translated: str,
+        *,
+        from_cache: bool,
+        err_msg: Optional[str],
+        kind: str,
+    ) -> None:
+        """Save a paragraph whose row is no longer the live one."""
+        self._paint_on_n(n, heard, translated or "")
+        if err_msg:
+            try:
+                ui.warn(
+                    f"[LC {n}] falha ao traduzir caption — veja Translated/[ERROR]",
+                    panel="app",
+                )
+            except Exception:
+                pass
+            return
+        if kind not in ("stable", "final"):
+            return
+        try:
+            self._persist_to_db(
+                self._alloc_chunk_num(),
+                heard,
+                translated or "",
+                from_cache=bool(from_cache),
+            )
+        except Exception as exc:
+            ui.dim(f"[LC] persist: {exc}", panel="app")
+        cache = self.phrase_cache
+        if (
+            cache is not None
+            and getattr(cache, "enabled", False)
+            and translated
+            and not str(translated).startswith("[ERROR]")
+            and not from_cache
+        ):
+            try:
+                cap_src = self._active_cap_src or self._caption_src
+                cap_tgt = self._active_cap_tgt or self._caption_tgt
+                if not cap_src or not cap_tgt:
+                    cap_src, cap_tgt = self._ensure_lang_pair()
+                cache.store(cap_src, cap_tgt, heard, translated, from_force=False)
+            except Exception:
+                pass
+        try:
+            coach = None
+            pipe = getattr(self, "pipeline", None)
+            if pipe is not None:
+                coach = getattr(pipe, "interview_coach", None)
+            if coach is None:
+                coach = getattr(self, "interview_coach", None)
+            if translated and coach is not None and hasattr(coach, "maybe_handle"):
+                coach.maybe_handle(n, heard, translated, force=False)
+        except Exception:
+            pass
 
     def _drain_pending(self) -> None:
         """Drop queued caption lines so a 429 is not followed by a burst."""
@@ -1306,10 +2059,16 @@ class CaptionService:
                 break
 
     @staticmethod
-    def _unpack_pending(item) -> tuple[str, str]:
-        if isinstance(item, tuple) and len(item) == 2:
-            return str(item[0] or "partial"), str(item[1] or "")
-        return "partial", str(item or "")
+    def _unpack_pending(item) -> tuple[str, str, int]:
+        if isinstance(item, tuple) and len(item) >= 2:
+            kind = str(item[0] or "partial")
+            text = str(item[1] or "")
+            try:
+                n = int(item[2]) if len(item) >= 3 and item[2] else 0
+            except (TypeError, ValueError):
+                n = 0
+            return kind, text, n
+        return "partial", str(item or ""), 0
 
     def _translate_with_cache(
         self, text: str, *, allow_force: bool = False
@@ -1325,8 +2084,12 @@ class CaptionService:
         import time as _time
 
         self._ensure_lang_pair()
-        src_lang, tgt_lang = self._caption_src, self._caption_tgt
         text = (text or "").strip()
+        src_lang, tgt_lang = caption_direction(
+            self._caption_src, self._caption_tgt, text
+        )
+        self._active_cap_src = src_lang
+        self._active_cap_tgt = tgt_lang
         if not text:
             self._last_translate_s = 0.0
             self._last_translate_engine = "unknown"
@@ -1361,7 +2124,9 @@ class CaptionService:
                     )
 
         if not cache_hit:
-            translated = self._do_translate_live(text)
+            translated = self._do_translate_live(
+                text, src_lang=src_lang, tgt_lang=tgt_lang
+            )
             if (
                 (
                     getattr(self.cfg, "PHRASE_CACHE_LOG", True)
@@ -1383,7 +2148,9 @@ class CaptionService:
                     panel="app",
                 )
                 cache_hit = False
-                translated = self._do_translate_live(text)
+                translated = self._do_translate_live(
+                    text, src_lang=src_lang, tgt_lang=tgt_lang
+                )
 
         self._last_translate_s = max(0.0, _time.perf_counter() - t0)
         try:
@@ -1416,20 +2183,38 @@ class CaptionService:
             )
         return out, cache_hit
 
-    def _do_translate_live(self, text: str) -> str:
+    def _translator_for(self, src: str, tgt: str):
+        """Translator for this direction. The voice swap pair stays put."""
+        if (src, tgt) == (self._caption_src, self._caption_tgt):
+            return self.translator
+        cached = self._direction_translators.get((src, tgt))
+        if cached is not None:
+            return cached
+        built = build_caption_translator(self.cfg, src, tgt)
+        self._direction_translators[(src, tgt)] = built
+        return built
+
+    def _do_translate_live(
+        self,
+        text: str,
+        *,
+        src_lang: str = "",
+        tgt_lang: str = "",
+    ) -> str:
         """
         Live translate for LC. If the primary (often Groq) *succeeds* but echoes
         the English caption, force Google secondary — FailoverTranslator only
         switches on exceptions, not on bad successful replies.
         """
-        tr = self.translator
+        if not src_lang or not tgt_lang:
+            src_lang, tgt_lang = self._caption_src, self._caption_tgt
+        tr = self._translator_for(src_lang, tgt_lang)
         if tr is None:
             raise RuntimeError("LC translator ausente")
         if not hasattr(tr, "translate"):
             raise RuntimeError("LC translator sem método translate")
 
         result = (tr.translate(text) or "").strip()
-        src_lang, tgt_lang = self._caption_src, self._caption_tgt
         langs_differ = (src_lang or "").lower() != (tgt_lang or "").lower()
         echoed = (
             langs_differ
@@ -1504,13 +2289,21 @@ class CaptionService:
         translated: str,
         *,
         from_cache: bool,
+        replace: bool = False,
     ) -> None:
         """
         Upsert chunks row + session transcript.
 
         timing_json marks source=livecaptions and caption lang pair (not voice).
         """
-        src_lang, tgt_lang = self._ensure_lang_pair()
+        active = (
+            getattr(self, "_active_cap_src", "") or "",
+            getattr(self, "_active_cap_tgt", "") or "",
+        )
+        if active[0] and active[1]:
+            src_lang, tgt_lang = active
+        else:
+            src_lang, tgt_lang = self._ensure_lang_pair()
         timing = {
             "source": "livecaptions",
             "origin": "livecaptions",
@@ -1529,9 +2322,9 @@ class CaptionService:
         if pl is not None and hasattr(pl, "_persist_text_only") and sid:
             try:
                 pl._persist_text_only(chunk_num, original, translated, timing=timing)
-                with getattr(pl, "history_lock", threading.Lock()):
-                    if hasattr(pl, "history"):
-                        pl.history.append((chunk_num, original, translated, ""))
+                self._remember_history(
+                    chunk_num, original, translated, replace=replace
+                )
                 return
             except Exception as exc:
                 ui.dim(f"[LC] pipeline persist falhou: {exc}", panel="app")
@@ -1552,11 +2345,221 @@ class CaptionService:
         except Exception as exc:
             ui.warn(f"[LC] SQLite falhou: {exc}", panel="app")
 
+    def _remember_history(
+        self,
+        chunk_num: int,
+        original: str,
+        translated: str,
+        *,
+        replace: bool,
+    ) -> None:
+        """Keep one history row per caption while the Windows text grows."""
+        pl = self.pipeline
+        if pl is None or not hasattr(pl, "history"):
+            return
+        row = (chunk_num, original, translated, "")
+        with getattr(pl, "history_lock", threading.Lock()):
+            hist = pl.history
+            if replace:
+                for idx, item in enumerate(hist):
+                    if item and item[0] == chunk_num:
+                        hist[idx] = row
+                        return
+            hist.append(row)
+
+    def _windows_same_line(self, text: str) -> bool:
+        """True when this scrape is still the caption already on the page."""
+        if self._open_direct and self._open_src and self._open_chunk:
+            return is_same_utterance(self._open_src, text)
+        if (
+            self._last_was_direct
+            and self._last_logged_src
+            and self._last_logged_chunk
+            and is_same_utterance(self._last_logged_src, text)
+        ):
+            self._open_direct = True
+            self._open_src = self._last_logged_src
+            self._open_n = self._last_logged_n
+            self._open_chunk = self._last_logged_chunk
+            self._windows_persisted = True
+            return True
+        return False
+
+    def _clear_windows_open(self) -> None:
+        self._open_src = ""
+        self._open_tgt = ""
+        self._open_from_cache = False
+        self._open_direct = False
+        self._open_n = 0
+        self._open_chunk = 0
+        self._windows_persisted = False
+        self._caption_on_page = False
+        self._needs_page_retry = False
+
+    def _paint_caption_row(
+        self,
+        heard: str,
+        translated: str,
+        *,
+        log: bool,
+        retry_if_hidden: bool,
+    ) -> bool:
+        """Push one caption row. Log only when the page sink did not take it."""
+        if not self._open_n:
+            self._lc_seq += 1
+            self._open_n = self._lc_seq
+            self._caption_on_page = False
+        delivered = ui.caption_pair(self._open_n, heard, translated, panel="lc")
+        logged = False
+        if (
+            log
+            and not delivered
+            and self.log_to_ui
+            and bool(getattr(self.cfg, "LIVE_CAPTIONS_LOG", True))
+        ):
+            try:
+                ui.live_caption_block(
+                    self._open_n, heard, translated, from_cache=False
+                )
+                logged = True
+            except Exception:
+                pass
+        self._caption_on_page = bool(delivered or logged)
+        self._needs_page_retry = bool(retry_if_hidden and not self._caption_on_page)
+        return self._caption_on_page
+
+    def _show_source_only(self, text: str) -> None:
+        """Show the Windows line while the translator is paused. No API call."""
+        text = (text or "").strip()
+        if _utf8_len(text) < 4:
+            return
+        norm = _normalize_for_match(text)
+        if norm and norm == self._last_api_norm and self._caption_on_page:
+            return
+        if (
+            self._open_direct
+            and self._open_src
+            and not is_same_utterance(self._open_src, text)
+        ):
+            self._persist_windows_line(close=True)
+        elif (
+            self._open_src
+            and not self._open_direct
+            and not is_same_utterance(self._open_src, text)
+        ):
+            try:
+                self._commit_open_to_log()
+            except Exception:
+                pass
+        if not (
+            self._open_n
+            and self._open_src
+            and is_same_utterance(self._open_src, text)
+        ):
+            self._lc_seq += 1
+            self._open_n = self._lc_seq
+            self._caption_on_page = False
+        self._open_src = text
+        self._open_tgt = ""
+        self._open_direct = False
+        self._open_from_cache = False
+        self._last_api_norm = norm
+        self._emit(
+            original=text,
+            translated="",
+            original_live=shorten_display(text),
+            status="running",
+            error=None,
+        )
+        self._paint_caption_row(text, "", log=True, retry_if_hidden=True)
+
+    def _persist_windows_line(self, *, close: bool) -> None:
+        """Save the Windows Portuguese line. No Groq, Google, or phrase cache."""
+        src = (self._open_src or "").strip()
+        if not src or not self._open_direct:
+            if close:
+                self._clear_windows_open()
+            return
+        chunk = int(self._open_chunk or 0)
+        if chunk:
+            try:
+                self._persist_to_db(
+                    chunk,
+                    src,
+                    src,
+                    from_cache=False,
+                    replace=self._windows_persisted,
+                )
+            except Exception as exc:
+                ui.dim(f"[LC] persist: {exc}", panel="app")
+            self._windows_persisted = True
+            self._last_logged_src = src
+            self._last_was_direct = True
+            self._last_logged_n = int(self._open_n or chunk)
+            self._last_logged_chunk = chunk
+        if close:
+            self._clear_windows_open()
+
+    def _publish_windows_portuguese(self, text: str, *, final: bool) -> None:
+        """
+        Put the whole Legenda Instantânea line on the page immediately.
+
+        The same number is updated while Windows appends words, so a short
+        pause cannot freeze the row on the first few words.
+        """
+        text = (text or "").strip()
+        if _utf8_len(text) < 4:
+            return
+        self._active_cap_src = ""
+        self._active_cap_tgt = ""
+        norm = _normalize_for_match(text)
+        same = self._windows_same_line(text)
+        if (
+            same
+            and self._caption_on_page
+            and self._open_src
+            and len(self._open_src) > len(text)
+        ):
+            return
+        if self._open_direct and self._open_src and not same:
+            self._persist_windows_line(close=True)
+        if not same or not self._open_chunk:
+            self._open_chunk = self._alloc_chunk_num()
+            self._open_n = self._open_chunk
+            self._windows_persisted = False
+        self._open_src = text
+        self._open_tgt = text
+        self._open_direct = True
+        self._open_from_cache = False
+        self._last_api_norm = norm
+        self._last_translate_s = 0.0
+        self._last_translate_engine = "windows"
+        self._emit(
+            original=text,
+            translated=text,
+            original_live=text,
+            status="running",
+            error=None,
+        )
+        self._paint_caption_row(text, text, log=final, retry_if_hidden=True)
+        if final or not self._windows_persisted:
+            self._persist_windows_line(close=False)
+        if final:
+            self._last_logged_src = text
+            self._last_was_direct = True
+            self._last_logged_n = int(self._open_n or 0)
+            self._last_logged_chunk = int(self._open_chunk or 0)
+
     def _commit_open_to_log(self) -> None:
         """Log final block + persist SQLite/cache already applied on translate."""
+        if self._open_direct:
+            # The page already has this line. Do not log it again as English.
+            self._persist_windows_line(close=False)
+            return
         src = (self._open_src or "").strip()
         tgt = (self._open_tgt or "").strip()
         from_cache = bool(self._open_from_cache)
+        shown = src
         if not src:
             return
         if _normalize_for_match(src) == _normalize_for_match(self._last_logged_src):
@@ -1568,9 +2571,16 @@ class CaptionService:
         if is_err:
             # Show Caption + error in LC log (was skipped → looked like Caption-only)
             self._last_logged_src = src
-            self._lc_seq += 1
-            n = self._lc_seq
-            if self.log_to_ui and bool(getattr(self.cfg, "LIVE_CAPTIONS_LOG", True)):
+            if self._open_n:
+                n = int(self._open_n)
+            else:
+                self._lc_seq += 1
+                n = self._lc_seq
+            if (
+                not self._caption_on_page
+                and self.log_to_ui
+                and bool(getattr(self.cfg, "LIVE_CAPTIONS_LOG", True))
+            ):
                 try:
                     ui.live_caption_block(n, src, tgt, from_cache=False)
                 except Exception:
@@ -1586,12 +2596,19 @@ class CaptionService:
             self._open_src = ""
             self._open_tgt = ""
             self._open_from_cache = False
+            self._open_direct = False
+            self._open_n = 0
+            self._caption_on_page = False
+            self._needs_page_retry = False
             return
 
         self._last_logged_src = src
         chunk_num = self._alloc_chunk_num()
-        self._lc_seq += 1
-        n = self._lc_seq
+        if self._open_n:
+            n = int(self._open_n)
+        else:
+            self._lc_seq += 1
+            n = self._lc_seq
 
         # Phrase cache: store final caption under **caption** lang pair
         # (e.g. EN→PT). Optionally also store the **inverted** pair (PT→EN)
@@ -1608,7 +2625,10 @@ class CaptionService:
             and not str(tgt).startswith("[ERROR]")
         ):
             try:
-                cap_src, cap_tgt = self._ensure_lang_pair()
+                cap_src = self._active_cap_src or self._caption_src
+                cap_tgt = self._active_cap_tgt or self._caption_tgt
+                if not cap_src or not cap_tgt:
+                    cap_src, cap_tgt = self._ensure_lang_pair()
                 also_rev = bool(getattr(self.cfg, "PHRASE_CACHE_LC_ALSO_REVERSE", True))
                 from .phrase_cache import normalize_phrase
 
@@ -1651,18 +2671,22 @@ class CaptionService:
 
         # SQLite session chunk (caption langs in timing_json)
         try:
-            self._persist_to_db(chunk_num, src, tgt, from_cache=from_cache)
+            self._persist_to_db(chunk_num, shown, tgt, from_cache=from_cache)
         except Exception as exc:
             ui.dim(f"[LC] persist: {exc}", panel="app")
 
-        if self.log_to_ui and bool(getattr(self.cfg, "LIVE_CAPTIONS_LOG", True)):
+        if (
+            not self._caption_on_page
+            and self.log_to_ui
+            and bool(getattr(self.cfg, "LIVE_CAPTIONS_LOG", True))
+        ):
             try:
                 ui.live_caption_block(
-                    n, src, tgt, from_cache=True if from_cache else False
+                    n, shown, tgt, from_cache=True if from_cache else False
                 )
             except Exception:
                 try:
-                    ui.info(f"[LC {n}] Caption: {src}", indent=0, panel="lc")
+                    ui.info(f"[LC {n}] Caption: {shown}", indent=0, panel="lc")
                     ui.success(f"[LC {n}] Translated: {tgt}", indent=0, panel="lc")
                 except Exception:
                     pass
@@ -1675,7 +2699,7 @@ class CaptionService:
                 coach = getattr(pipe, "interview_coach", None)
             if coach is None:
                 coach = getattr(self, "interview_coach", None)
-            if coach is not None and hasattr(coach, "maybe_handle"):
+            if tgt and coach is not None and hasattr(coach, "maybe_handle"):
                 coach.maybe_handle(n, src, tgt, force=False)
         except Exception:
             pass
@@ -1683,6 +2707,10 @@ class CaptionService:
         self._open_src = ""
         self._open_tgt = ""
         self._open_from_cache = False
+        self._open_direct = False
+        self._open_n = 0
+        self._caption_on_page = False
+        self._needs_page_retry = False
 
     def _do_translate(self, text: str) -> str:
         """Legacy alias — prefer _translate_with_cache."""

@@ -14,12 +14,16 @@ Run: ``python main.py --web`` or ``UI_MODE=web``.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
 import queue
 import re
 import secrets
+import socket
 import threading
 import webbrowser
+from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
@@ -48,7 +52,28 @@ _PAIR_HEAD = re.compile(
 )
 # ``e`` and ``e248`` edit in the page. The TUI path reads the terminal.
 _EDIT_CMD = re.compile(r"^e\s*(\d+)?$", re.IGNORECASE)
+# Bare ``t`` asks for the target on the page. ``t ES`` still dispatches.
+_TARGET_ASK = re.compile(r"^t$", re.IGNORECASE)
+_TARGET_CODES = ("EN", "PT", "ES", "FR", "DE", "IT", "ZH", "JA")
 
+_STAGE_ALIAS = {
+    "listen": "mic",
+    "listening": "mic",
+    "vad": "mic",
+    "hearing": "mic",
+    "trad": "translate",
+    "tr": "translate",
+    "translating": "translate",
+    "cable": "play",
+    "out": "play",
+    "playback": "play",
+    "playing": "play",
+    "ready": "play",
+    "done": "idle",
+    "ready_text": "idle",
+    "complete": "idle",
+}
+_STAGES = frozenset({"idle", "mic", "stt", "translate", "tts", "play"})
 _MAX_CMD = 400
 _MAX_EDIT = 2000
 _Q_MAX = 400
@@ -188,6 +213,43 @@ class WebHub:
             "swap_pending": pending,
         }
 
+    def on_pipeline_stage(self, stage: str, meta: dict | None = None) -> None:
+        """Same steps the TUI bar receives. Never blocks the pipeline."""
+        meta = meta or {}
+        raw = str(stage or "idle").strip().lower()
+        step = _STAGE_ALIAS.get(raw, raw)
+        if step not in _STAGES:
+            step = "idle"
+        chunk = meta.get("chunk")
+        try:
+            chunk = int(chunk) if chunk is not None else None
+        except (TypeError, ValueError):
+            chunk = None
+        sound = False
+        try:
+            sound = bool(self.pipeline.is_sound_enabled())
+        except Exception:
+            sound = False
+        self.push(
+            {"type": "stage", "stage": step, "chunk": chunk, "sound": sound}
+        )
+
+    def on_caption_pair(self, n, heard, translated, panel="lc") -> None:
+        """Replace the Live Caption row while the Windows text is still growing."""
+        heard = str(heard or "")
+        translated = str(translated or "")
+        if not heard.strip() and not translated.strip():
+            return
+        self.push(
+            {
+                "type": "pair",
+                "panel": str(panel or "lc"),
+                "n": str(n),
+                "heard": heard,
+                "translated": translated,
+            }
+        )
+
     def push(self, event: dict) -> None:
         """Drop-oldest. Never raises. Pairs stay in memory for the next page."""
         self._remember(event)
@@ -274,6 +336,18 @@ class WebHub:
             self._consider_pair(panel, plain)
         if kind in ("error", "warn") or plain.startswith("[ERROR]"):
             self.push({"type": "notice", "text": plain[:240]})
+        elif kind == "success" and (
+            plain.lstrip().startswith("Escuta")
+            or plain.lstrip().startswith("Live Captions")
+        ):
+            self.push({"type": "notice", "text": plain.strip()[:240]})
+        elif kind == "info" and (
+            plain.lstrip().startswith("Próximas traduções")
+            or plain.lstrip().startswith("TARGET já era")
+            or plain.lstrip().startswith("TARGET inalterado")
+            or plain.lstrip().startswith("Live Captions")
+        ):
+            self.push({"type": "notice", "text": plain.strip()[:240]})
 
     def _push_coach_spoken(self, raw: str) -> None:
         spoken = strip_rich(raw)
@@ -336,9 +410,13 @@ class WebHub:
             return
         if self._open_edit_command(text):
             return
+        if self._open_target_prompt(text):
+            return
         if self._open_list_command(text):
             return
         if self._open_clear_command(text):
+            return
+        if self._open_scroll_command(text):
             return
 
         def _run() -> None:
@@ -393,6 +471,39 @@ class WebHub:
         self.push({"type": "edit", "n": int(num), "text": str(heard)})
         return True
 
+    def _open_target_prompt(self, text: str) -> bool:
+        """Ask the target language on the page. Never reads the terminal."""
+        probe = text.strip()
+        if len(probe) >= 2 and probe[0] == "[" and probe[-1] == "]":
+            probe = probe[1:-1].strip()
+        if not _TARGET_ASK.match(probe):
+            return False
+        current = ""
+        cfg = getattr(self.pipeline, "cfg", None)
+        if cfg is not None:
+            current = str(getattr(cfg, "TARGET_LANG", "") or "")
+        if not current:
+            try:
+                import config as app_cfg
+
+                current = str(getattr(app_cfg, "TARGET_LANG", "") or "")
+            except Exception:
+                current = ""
+        current = current.strip().upper() or "EN"
+        codes = list(_TARGET_CODES)
+        self.push(
+            {
+                "type": "ask",
+                "kind": "target",
+                "current": current,
+                "codes": codes,
+                "text": (
+                    f"Idioma destino atual: {current}. Códigos: {', '.join(codes)}"
+                ),
+            }
+        )
+        return True
+
     def favorite_numbers(self) -> list[int]:
         """Chunk numbers starred in this session. Empty when the pipeline has none."""
         try:
@@ -434,6 +545,20 @@ class WebHub:
         if not hidden:
             return rows
         return [row for row in rows if str(row.get("n") or "") not in hidden]
+
+    def archive_words(self) -> list[str]:
+        """Heard words from every saved session, most frequent first.
+
+        The open session on the page still ranks above this list.
+        Translations stay out. Any database problem yields an empty list.
+        """
+        try:
+            from . import db
+            from .enew_predict import lexicon_from_heard
+
+            return lexicon_from_heard(db.load_all_heard_texts())
+        except Exception:
+            return []
 
     def _transcript_rows(self) -> list:
         try:
@@ -556,6 +681,21 @@ class WebHub:
                 }
         self.push({"type": "clear", "side": low, "nums": nums})
         self.push({"type": "notice", "text": notice})
+        return True
+
+    def _open_scroll_command(self, text: str) -> bool:
+        """``gg`` / ``gt`` go to the top. ``GG`` / ``gf`` go to the bottom."""
+        probe = text.strip()
+        if len(probe) >= 2 and probe[0] == "[" and probe[-1] == "]":
+            probe = probe[1:-1].strip()
+        low = probe.lower()
+        if probe == "GG" or low == "gf":
+            edge = "bottom"
+        elif low in ("gg", "gt"):
+            edge = "top"
+        else:
+            return False
+        self.push({"type": "scroll", "edge": edge})
         return True
 
     def toggle_favorite(self, n) -> None:
@@ -805,6 +945,7 @@ def build_app(hub: WebHub):
                         "type": "history",
                         "pairs": hub.session_pairs(),
                         "favorites": hub.favorite_numbers(),
+                        "words": hub.archive_words(),
                     }
                 )
             hub.add_client(ws, role)
@@ -916,6 +1057,136 @@ async def _release_server(runner: Any, *tasks: asyncio.Task | None) -> None:
         pass
 
 
+def _configured_port(port: int | None) -> int:
+    if port is not None:
+        return int(port)
+    try:
+        import config as cfg
+
+        return int(getattr(cfg, "WEB_UI_PORT", 8770) or 8770)
+    except Exception:
+        return 8770
+
+
+def _state_path() -> Path:
+    return Path(__file__).resolve().parent.parent / ".cache" / "web_ui.json"
+
+
+def _read_state() -> dict | None:
+    try:
+        data = json.loads(_state_path().read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def remember_page(url: str, port: int) -> None:
+    """Remember this process's page so a second launch can reopen it."""
+    path = _state_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {"url": url, "port": int(port), "pid": os.getpid()},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except Exception:
+        return
+
+
+def forget_page() -> None:
+    """Drop the remembered page when this process is the one that wrote it."""
+    path = _state_path()
+    data = _read_state()
+    if not data or int(data.get("pid") or 0) != os.getpid():
+        return
+    try:
+        path.unlink()
+    except OSError:
+        return
+
+
+def port_is_open(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.4)
+            return sock.connect_ex((host, int(port))) == 0
+    except OSError:
+        return False
+
+
+def page_responds(url: str) -> bool:
+    """True when the saved loopback page still answers."""
+    if not (
+        url.startswith("http://127.0.0.1:") or url.startswith("http://localhost:")
+    ):
+        return False
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(url, timeout=0.6) as resp:
+            return 200 <= int(resp.status) < 400
+    except Exception:
+        return False
+
+
+def remembered_page(port: int) -> str | None:
+    data = _read_state()
+    if not data or int(data.get("port") or 0) != int(port):
+        return None
+    url = str(data.get("url") or "")
+    if not (
+        url.startswith("http://127.0.0.1:") or url.startswith("http://localhost:")
+    ):
+        return None
+    return url
+
+
+def _address_in_use(exc: BaseException) -> bool:
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        number = getattr(cur, "errno", None)
+        win_number = getattr(cur, "winerror", None)
+        if number in (errno.EADDRINUSE, 10048) or win_number == 10048:
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def reuse_running_page(port: int | None = None) -> bool:
+    """A second ``--web`` should reopen the page that already holds the port."""
+    chosen = _configured_port(port)
+    if not port_is_open(chosen):
+        data = _read_state()
+        if data and int(data.get("port") or 0) == chosen:
+            try:
+                _state_path().unlink()
+            except OSError:
+                pass
+        return False
+    url = remembered_page(chosen)
+    if url and page_responds(url):
+        ui.info(
+            "A página web já está aberta. Abri de novo no navegador. "
+            "Feche o LiveLingo antigo para subir uma versão nova."
+        )
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+        return True
+    ui.warn(
+        f"A porta {chosen} já está em uso. "
+        "Feche o outro LiveLingo e rode de novo. "
+        "Para outra porta, defina WEB_UI_PORT no .env."
+    )
+    return True
+
+
 def serve_web_ui(
     pipeline,
     dispatch: Callable,
@@ -986,6 +1257,9 @@ def serve_web_ui(
                 if bound[0] not in ("127.0.0.1", "::1"):
                     raise RuntimeError(f"recusou bind em {bound[0]}")
             ui.set_log_sink(hub.on_ui)
+            ui.set_pipeline_stage_sink(hub.on_pipeline_stage)
+            ui.set_caption_sink(hub.on_caption_pair)
+            remember_page(url, int(port))
             print(f"LiveLingo web  {url}")
             print(f"Coach          {url}coach")
             if open_browser:
@@ -999,6 +1273,14 @@ def serve_web_ui(
             await stop.wait()
         except asyncio.CancelledError:
             interrupted = True
+        except OSError as exc:
+            if not _address_in_use(exc):
+                raise
+            ui.warn(
+                f"A porta {int(port)} já está em uso. "
+                "Feche o outro LiveLingo e rode de novo. "
+                "Para outra porta, defina WEB_UI_PORT no .env."
+            )
         finally:
             await _release_server(runner, pump, watch)
         return interrupted
@@ -1013,8 +1295,11 @@ def serve_web_ui(
             # a cancel we did not swallow.
             interrupted = True
     finally:
+        forget_page()
         CURRENT = None
         ui.set_log_sink(None)
+        ui.set_pipeline_stage_sink(None)
+        ui.set_caption_sink(None)
         try:
             pipeline.set_language_swap_callback(prev_swap)
         except Exception:

@@ -528,10 +528,11 @@ LIVE_CAPTIONS_ENABLED = _get_bool("LIVE_CAPTIONS_ENABLED", True)
 # true = start LiveCaptions scrape on app launch; false = wait for [lc on]
 # (mirrors WEBCAM_START_ENABLED — default OFF so VOZ/mic is the active path).
 LIVE_CAPTIONS_START_ON_LAUNCH = _get_bool("LIVE_CAPTIONS_START_ON_LAUNCH", False)
-# After launch, park the LiveCaptions window off-screen (still open).
-# Do not SW_MINIMIZE: that saves (-32000,0), the window flashes open/closed,
-# and UI Automation drops CaptionsTextBlock so the TUI strip stays empty.
-LIVE_CAPTIONS_HIDE_WINDOW = _get_bool("LIVE_CAPTIONS_HIDE_WINDOW", True)
+# Leave the Windows caption window on screen. Parking it at (-2400, 80)
+# makes Legenda Instantânea stop drawing, and the scrape comes back empty.
+# Do not SW_MINIMIZE either: that saves (-32000, 0) and the window flashes.
+# true = park off-screen after launch. [lc hide] still parks on demand.
+LIVE_CAPTIONS_HIDE_WINDOW = _get_bool("LIVE_CAPTIONS_HIDE_WINDOW", False)
 # Kill LiveCaptions.exe when LiveLingo exits (default: leave process running).
 LIVE_CAPTIONS_KILL_ON_EXIT = _get_bool("LIVE_CAPTIONS_KILL_ON_EXIT", False)
 # Poll interval for CaptionsTextBlock (ms). LCT uses ~25.
@@ -548,13 +549,10 @@ LIVE_CAPTIONS_RATE_LIMIT_BACKOFF_S = _get_float(
 )
 # Also write **final/stable** LC pairs into the Tradução log tab (not partials).
 LIVE_CAPTIONS_LOG = _get_bool("LIVE_CAPTIONS_LOG", True)
-# Language direction for captions (inbound) vs voice pipeline (outbound):
-#   Voice BR→EN = you speak PT, others hear EN.
-#   Captions usually hear EN (meeting) and you want to READ PT → invert pair.
-# true  = LC source=TARGET_LANG, LC target=SOURCE_LANG (default, recommended)
-# false = same direction as voice (SOURCE→TARGET)
+# Live Captions stay English → Portuguese. The Escuta pipeline follows
+# SOURCE_LANG → TARGET_LANG, including [g]. LIVE_CAPTIONS_INVERT_LANGS is
+# unused; both explicit langs below still override the fixed pair.
 LIVE_CAPTIONS_INVERT_LANGS = _get_bool("LIVE_CAPTIONS_INVERT_LANGS", True)
-# Optional explicit pair (overrides invert when both set), e.g. en / pt
 LIVE_CAPTIONS_SOURCE_LANG = _get_str("LIVE_CAPTIONS_SOURCE_LANG", "")
 LIVE_CAPTIONS_TARGET_LANG = _get_str("LIVE_CAPTIONS_TARGET_LANG", "")
 

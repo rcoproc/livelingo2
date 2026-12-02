@@ -1,0 +1,1 @@
+2026-12-02 14:28:05.068 livecaptions.py[736] hwnd -> Find Control Timeout(10s): {ClassName: 'LiveCaptionsDesktopWindow', ControlType: WindowControl}

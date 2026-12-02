@@ -4076,7 +4076,7 @@ class LiveLingoApp(App):
         src_show = live or original or "—"
         tgt_show = translated or "—"
 
-        # Caption pair (default inverted vs voice: EN→BR when voice is BR→EN)
+        # Caption pair is fixed EN→PT. Voice swap does not change it.
         src_l = (d.get("caption_source_lang") or "").upper()
         tgt_l = (d.get("caption_target_lang") or "").upper()
         if not src_l or not tgt_l:

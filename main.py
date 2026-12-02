@@ -1980,18 +1980,22 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
             indicator.set_sound_on(pipeline.is_sound_enabled())
     elif cmd == "enew" or cmd.startswith("enew "):
         # New translation from typed text only (no mic / STT).
-        # Optional TARGET after command: ``enew ES texto`` → PT→ES (default EN).
+        # Source stays Portuguese. Target is the session TARGET unless the
+        # line names one: ``enew ES texto`` → PT→ES for that line only.
         # Audio TTS follows current sound mode: ON → synthesize + play; OFF → text
         # (optional background TTS if TTS_SKIP_WHEN_MUTED is false).
         parts = (raw_cmd or "").split(None, 1)
         payload = (parts[1] if len(parts) == 2 else "").strip()
-        target_lang, text = parse_enew_args(payload)
+        current_tgt = "en"
+        try:
+            current_tgt = str(
+                getattr(getattr(pipeline, "cfg", None), "TARGET_LANG", "") or "en"
+            ).strip().lower() or "en"
+        except Exception:
+            current_tgt = "en"
+        target_lang, text = parse_enew_args(payload, current_tgt)
         if not text:
-            lang_hint = (
-                f" (destino {target_lang.upper()})"
-                if payload and target_lang != "en"
-                else ""
-            )
+            lang_hint = f" (destino {target_lang.upper()})"
             print(f"Texto a traduzir (enew){lang_hint}: ", end="", flush=True)
             try:
                 text = sys.stdin.readline().strip()
@@ -2008,7 +2012,7 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
         if not text:
             ui.warn("enew: texto vazio.", indent=3)
             return
-        # Portuguese → LANG (default EN); ignores system SOURCE/TARGET.
+        # Portuguese → session TARGET, unless the line names another language.
         # Priority queue — does not wait behind mic/TTS backlog.
         ok = False
         try:
@@ -4377,7 +4381,7 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
             else:
                 svc.pause()
                 ui.info(
-                    "Live Captions: OFF ([lc on] retoma).",
+                    "Live Captions: OFF. A janela saiu da tela ([lc on] traz de volta).",
                     indent=3,
                 )
         elif sub in ("status", "st", "?"):
@@ -4402,7 +4406,8 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
                     paused = svc.toggle_pause()
                     if paused:
                         ui.info(
-                            "Live Captions OFF ([lc] / [lc on] retoma).",
+                            "Live Captions: OFF. A janela saiu da tela "
+                            "([lc] / [lc on] traz de volta).",
                             indent=3,
                         )
                     else:
@@ -4946,6 +4951,15 @@ def main():
         sys.stdout.flush()
 
         ui.banner()
+
+        if _cli_wants_web() or (
+            (getattr(cfg, "UI_MODE", "tui") or "tui").lower() == "web"
+        ):
+            from livelingo.web_ui import reuse_running_page
+
+            # Another LiveLingo already holds the page. Do not start the mic.
+            if reuse_running_page():
+                return
 
         # --- Session Setup ---
         session_id = None

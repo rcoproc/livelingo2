@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from livelingo.livecaptions import (
+    caption_window_action,
     rect_needs_onscreen_fix,
     relaunch_decision,
     should_enqueue_caption,
@@ -15,8 +16,20 @@ def test_minimize_sentinel_is_repaired():
 
 
 def test_offscreen_park_is_not_treated_as_broken():
-    # Intentional park (-2400, 80). Pulling it back on screen caused the flash.
+    # Intentional park (-2400, 80). The minimize-repair path must not treat
+    # it as the (-32000, 0) sentinel.
     assert rect_needs_onscreen_fix(-2400, 80, 640, 180) is False
+
+
+def test_parked_window_comes_back_when_not_hiding():
+    # Windows stops drawing captions at the old park. Bring that spot back
+    # unless the user asked to hide. A left monitor around -1920 stays put.
+    assert caption_window_action(-2400, 80, 640, 180, hide=False) == "restore"
+    assert caption_window_action(-2400, 80, 640, 180, hide=True) == "park"
+    assert caption_window_action(-1920, 100, 640, 180, hide=False) == "keep"
+    assert caption_window_action(-2560, 0, 2560, 1440, hide=False) == "keep"
+    assert caption_window_action(800, 600, 600, 200, hide=False) == "keep"
+    assert caption_window_action(-32000, 0, 600, 200, hide=False) == "restore"
 
 
 def test_tiny_window_is_repaired():

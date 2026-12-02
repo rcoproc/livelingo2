@@ -113,26 +113,30 @@ _LANG_ALIASES = {
 }
 
 
-def parse_enew_args(raw: str) -> tuple:
+def parse_enew_args(raw: str, default: str = "en") -> tuple:
     """
     Parse ``enew`` payload into ``(target_lang, text)``.
 
-    Optional first token is TARGET only (source stays ``pt`` at the caller):
-      ``enew Olá``          → (\"en\", \"Olá\")
+    Optional first token is TARGET only (source stays ``pt`` at the caller).
+    With no language token, ``default`` is the session TARGET_LANG:
+      ``enew Olá``          → (default, \"Olá\")
       ``enew ES Bom dia``   → (\"es\", \"Bom dia\")
-      ``enew XX olá``       → (\"en\", \"XX olá\")  # unknown code = text
-      ``enew FRANCE is…``   → (\"en\", \"FRANCE is…\")  # long word ≠ lang
+      ``enew XX olá``       → (default, \"XX olá\")  # unknown code = text
+      ``enew FRANCE is…``   → (default, \"FRANCE is…\")  # long word ≠ lang
     """
+    fallback = (default or "en").strip().lower() or "en"
+    if fallback not in Pipeline.TARGET_LANG_CHOICES:
+        fallback = "en"
     text_all = (raw or "").strip()
     if not text_all:
-        return "en", ""
+        return fallback, ""
     parts = text_all.split(None, 1)
     token = parts[0]
     rest = parts[1] if len(parts) == 2 else ""
     code = _enew_token_as_target(token)
     if code:
         return code, rest.strip()
-    return "en", text_all
+    return fallback, text_all
 
 
 def _enew_token_as_target(token: str) -> str:
@@ -642,10 +646,11 @@ class Pipeline:
         except Exception:
             in_speech = False
         if not in_speech:
-            self._ptt_disarm(note="F6 — sem fala; escuta OFF")
+            # A second press before any speech used to turn the mic off.
+            # On the page that reads as Escuta failing. Stay armed.
             return (
-                False,
-                "Escuta OFF — nenhuma fala em curso. F6 de novo para ouvir.",
+                True,
+                "Escuta ligada. Fale agora. Escuta de novo, depois de falar, traduz.",
             )
         try:
             ok = bool(rec.force_end_utterance())

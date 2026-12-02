@@ -137,11 +137,13 @@ def test_ptt_f6_arm_then_flush():
     rec.set_hold_until_manual_flush.assert_called_with(True)
     assert "atenta" in msg.lower() or "escute" in msg.lower() or "fale" in msg.lower()
 
-    # 2nd F6 with no speech → disarm
+    # 2nd press with no speech keeps the mic open.
+    rec.set_capture_enabled.reset_mock()
     ok, msg = pipe._f6_ptt_toggle()
-    assert ok is False
-    assert pipe._ptt_armed is False
-    rec.set_capture_enabled.assert_called_with(False)
+    assert ok is True
+    assert pipe._ptt_armed is True
+    assert "ligada" in msg.lower()
+    rec.set_capture_enabled.assert_not_called()
 
     # Arm again, then flush with speech
     pipe._ptt_armed = False

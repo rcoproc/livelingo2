@@ -55,6 +55,21 @@ def test_parse_enew_args(pipeline_mod, payload, expect_tgt, expect_text):
     assert text == expect_text
 
 
+def test_parse_enew_args_uses_session_target(pipeline_mod):
+    tgt, text = pipeline_mod.parse_enew_args("bom dia", "es")
+    assert (tgt, text) == ("es", "bom dia")
+    tgt, text = pipeline_mod.parse_enew_args("EN bom dia", "es")
+    assert (tgt, text) == ("en", "bom dia")
+    tgt, text = pipeline_mod.parse_enew_args("ES", "fr")
+    assert (tgt, text) == ("es", "")
+    tgt, text = pipeline_mod.parse_enew_args("", "es")
+    assert (tgt, text) == ("es", "")
+    tgt, text = pipeline_mod.parse_enew_args("XX olá", "es")
+    assert (tgt, text) == ("es", "XX olá")
+    tgt, text = pipeline_mod.parse_enew_args("Olá", "nope")
+    assert tgt == "en"
+
+
 def test_enqueue_typed_text_priority_over_mic_queue(pipeline_mod):
     """Processor must see enew before a pending mic chunk."""
     Pipeline = pipeline_mod.Pipeline

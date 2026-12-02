@@ -534,7 +534,7 @@ def init_phrase_cache(config) -> PhraseCache:
                 chunk_origin="voice",
             )
             n_lc = 0
-            # Live Captions pair (default invert: TARGET→SOURCE) — separate keys
+            # Live Captions pair is English → Portuguese, separate from voice.
             try:
                 from .livecaptions import caption_lang_pair
 

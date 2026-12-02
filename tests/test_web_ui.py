@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -114,11 +116,43 @@ def test_page_hides_secrets_and_coach_ignores_commands():
             assert "GROQ" not in body
             assert "Ouvido" in body
             assert 'class="mark">Livelingo 3</div>' in body
+            assert 'id="theme-light"' in body
+            assert 'id="theme-dark"' in body
+            assert "livelingo-theme" in body
+            assert "livelingo-type" in body
+            assert 'class="status-line"' in body
+            assert "--step-mic: #0c6b66" in body
+            assert "--step-stt: #243887" in body
+            assert "--step-tr: #a33b16" in body
+            assert "--step-tts: #8d2458" in body
+            assert "--step-play: #176838" in body
+            assert "--step-mic: #7ddecf" in body
+            assert 'li[data-step="translate"]' in body
+            assert "font-weight: 700" in body
+            assert 'id="pipe"' in body
+            assert body.find('id="notice"') < body.find('id="pipe"') < body.find('id="type-sm"')
+            assert "Transcrevendo" in body
+            assert "Traduzindo" in body
+            assert "cerca de " in body
+            assert 'id="type-sm"' in body
+            assert 'id="type-md"' in body
+            assert 'id="type-lg"' in body
+            assert 'aria-label="Fonte menor"' in body
+            assert 'aria-label="Fonte atual"' in body
+            assert 'aria-label="Fonte maior"' in body
+            assert 'html[data-type="lg"] .col.en .line' in body
+            assert 'data-theme="dark"' in body
             assert 'id="swap-lang"' in body
             assert 'data-cmd="g"' in body
             assert 'id="listen"' in body
             assert 'data-cmd="go"' in body
-            assert ">Escuta</button>" in body
+            assert 'id="listen-label"' in body
+            assert ">Escuta</span>" in body
+            assert ">espaço</kbd>" in body
+            assert "function listenBySpace(" in body
+            assert 'target.id === "cmd"' in body
+            assert 'target.id === "fav-search"' in body
+            assert 'send("go")' in body
             assert "listen-pulse" in body
             assert 'data-act="edit"' in body
             assert 'id="edit-ref"' in body
@@ -127,10 +161,30 @@ def test_page_hides_secrets_and_coach_ignores_commands():
             assert 'msg.type === "edit"' in body
             assert 'msg.type === "history"' in body
             assert 'msg.type === "clear"' in body
+            assert 'msg.type === "scroll"' in body
             assert 'msg.type === "view"' in body
             assert 'msg.type === "favorites"' in body
             assert 'data-cmd="l"' in body
             assert 'data-cmd="fav"' in body
+            assert "function stickToTail(" in body
+            assert "followTail = true;\n      rememberCommand(text);\n      send(text);" in body
+            assert "livelingo-cmd-history" in body
+            assert "function clearCmdLine(" in body
+            assert 'ev.key === "u" || ev.key === "U"' in body
+            assert 'ev.key === "ArrowUp"' in body
+            assert "comando · ↑ histórico · Ctrl+U apaga" in body
+            assert "↑ ↓ histórico · Ctrl+U apaga" in body
+            assert 'msg.type === "ask"' in body
+            assert "function openTargetAsk(" in body
+            assert "Idioma destino inalterado." in body
+            assert "destino atual" in body
+            assert "ignora SOURCE/TARGET" not in body
+            assert "overflow-anchor: none" in body
+            assert "function alignMate(" in body
+            call = body.find("markSelected(line.dataset.n);\n    alignMate(line);")
+            assert call > body.find('closest(".star")')
+            assert 'cmd === "fav" && b.id === "fav-btn" && viewMode === "fav"' in body
+            assert 'send("l")' in body
             assert 'dataset.act = "fav"' in body
             assert "Histórico" in body
             assert 'id="hist-count"' in body
@@ -138,11 +192,31 @@ def test_page_hides_secrets_and_coach_ignores_commands():
             hist_at = body.find('id="hist-count"')
             assert mic_at != -1 and hist_at > mic_at
             assert "Favoritas" in body
+            assert 'id="fav-search"' in body
+            assert "Nenhuma favorita com esse texto." in body
+            assert "Buscar nos dois lados" in body
             assert 'data-fill="e "' not in body
+            help_at = body.find('id="cmd-help"')
+            quit_at = body.find('data-cmd="q"')
+            assert help_at != -1 and quit_at > help_at
+            assert ">Comandos</button>" in body
+            assert 'data-act="commands"' in body
+            assert 'id="suggest"' in body
+            assert "enewSuggestions" in body
+            assert 'id="cue"' in body
+            assert '"title": "Sentence"' in body
+            assert '"title": "Audio"' in body
+            assert '"title": "Idiom"' in body
+            assert '"title": "Session"' in body
             coach = await client.get("/s/sekret/coach")
             coach_body = await coach.text()
             assert "<button" not in coach_body
+            assert 'id="fav-search"' not in coach_body
             assert 'class="mark">Livelingo 3</div>' in coach_body
+            assert 'id="theme-light"' in coach_body
+            assert 'id="theme-dark"' in coach_body
+            assert 'id="type-sm"' not in coach_body
+            assert 'id="pipe"' not in coach_body
             port = client.port
             origin = f"http://127.0.0.1:{port}"
             async with client.ws_connect(
@@ -170,7 +244,25 @@ def test_page_hides_secrets_and_coach_ignores_commands():
     asyncio.run(go())
 
 
-def test_meeting_socket_runs_dispatch():
+def test_pipeline_stage_is_meeting_only():
+    hub = WebHub(_pipe(), lambda *a, **k: None, None, token="t", port=1)
+    hub.on_pipeline_stage("stt", {"chunk": 4})
+    event = hub._q.get_nowait()
+    assert event["type"] == "stage"
+    assert event["stage"] == "stt"
+    assert event["chunk"] == 4
+    hub.on_pipeline_stage("trad", {})
+    assert hub._q.get_nowait()["stage"] == "translate"
+    coach = object()
+    meeting = object()
+    hub.add_client(coach, "coach")
+    hub.add_client(meeting, "meeting")
+    targets = hub.clients_for({"type": "stage", "stage": "stt"})
+    assert targets == [meeting]
+
+
+def test_meeting_socket_runs_dispatch(monkeypatch):
+    monkeypatch.setattr(WebHub, "archive_words", lambda self: [])
     dispatched = []
 
     def _dispatch(*args, **kwargs):
@@ -216,6 +308,55 @@ def test_status_listen_follows_ptt_arm():
     assert armed.status_body()["swap_pending"] is True
 
 
+def test_bare_t_asks_on_the_page_and_skips_dispatch():
+    dispatched = []
+    pipe = _pipe()
+    pipe.cfg = SimpleNamespace(TARGET_LANG="es")
+    hub = WebHub(pipe, lambda *a, **k: dispatched.append(a), None, token="t", port=1)
+    hub.submit("t")
+    hub.submit("[T]")
+    hub.submit("t ES")
+    for _ in range(20):
+        if dispatched:
+            break
+        time.sleep(0.05)
+    assert len(dispatched) == 1
+    assert dispatched[0][2] == "t ES"
+    asks = []
+    while not hub._q.empty():
+        item = hub._q.get_nowait()
+        if item.get("type") == "ask":
+            asks.append(item)
+    assert len(asks) == 2
+    assert asks[0]["kind"] == "target"
+    assert asks[0]["current"] == "ES"
+    assert "ES" in asks[0]["codes"]
+    assert asks[0]["text"].startswith("Idioma destino atual: ES")
+    coach = object()
+    meet = object()
+    hub.add_client(coach, "coach")
+    hub.add_client(meet, "meeting")
+    assert hub.clients_for({"type": "ask"}) == [meet]
+    hub.on_ui("info", "   Próximas traduções: fale PT → ouvem ES.", "main")
+    hub.on_ui("info", "   fila comum", "main")
+    hub.on_ui("info", "   TARGET já era ES — sem mudança.", "main")
+    hub.on_ui(
+        "info",
+        "   Live Captions: OFF. A janela saiu da tela ([lc on] traz de volta).",
+        "main",
+    )
+    notes = []
+    while not hub._q.empty():
+        item = hub._q.get_nowait()
+        if item.get("type") == "notice":
+            notes.append(item.get("text"))
+    assert notes == [
+        "Próximas traduções: fale PT → ouvem ES.",
+        "TARGET já era ES — sem mudança.",
+        "Live Captions: OFF. A janela saiu da tela ([lc on] traz de volta).",
+    ]
+
+
 def test_submit_edit_rewrites_that_chunk():
     edited = []
     pipe = _pipe()
@@ -239,7 +380,8 @@ def test_submit_edit_rewrites_that_chunk():
     assert any("atualizada" in (t or "") for t in notes)
 
 
-def test_pairs_are_kept_and_replayed():
+def test_pairs_are_kept_and_replayed(monkeypatch):
+    monkeypatch.setattr(WebHub, "archive_words", lambda self: [])
     hub = WebHub(_pipe(), lambda *a, **k: None, None, token="t", port=1)
     hub.push(
         {
@@ -318,6 +460,51 @@ def test_pairs_are_kept_and_replayed():
                 card = await ws.receive_json()
                 assert card["spoken"] == "I would measure it."
                 assert card["tradeoffs"] == "cost versus speed"
+        finally:
+            await client.close()
+
+    asyncio.run(go())
+
+
+def test_meeting_socket_sends_words_from_every_session(tmp_db):
+    from livelingo import db
+
+    db.create_session("old", "antiga")
+    db.insert_chunk("old", 1, "a casa grande", "the household remains", "")
+    hub = WebHub(_pipe(), lambda *a, **k: None, None, token="t", port=1)
+    hub.push(
+        {
+            "type": "coach",
+            "spoken": "I would measure it.",
+            "question": "How?",
+            "tradeoffs": "",
+        }
+    )
+    app = build_app(hub)
+
+    async def go():
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            origin = f"http://127.0.0.1:{client.port}"
+            async with client.ws_connect(
+                "/s/t/ws",
+                headers={"Origin": origin},
+            ) as ws:
+                assert (await ws.receive_json())["type"] == "status"
+                history = await ws.receive_json()
+                folded = [word.casefold() for word in history["words"]]
+                assert "casa" in folded
+                assert "household" not in folded
+                assert "remains" not in folded
+            async with client.ws_connect(
+                "/s/t/ws/coach",
+                headers={"Origin": origin},
+            ) as ws:
+                assert (await ws.receive_json())["type"] == "status"
+                card = await ws.receive_json()
+                assert "words" not in card
+                assert card["spoken"] == "I would measure it."
         finally:
             await client.close()
 
@@ -672,6 +859,213 @@ def test_cls_hides_the_screen_until_history():
     assert [row["n"] for row in hub.session_pairs()] == ["1", "9"]
 
 
+def test_second_launch_explains_a_busy_port(monkeypatch, tmp_path, capsys):
+    import socket
+
+    from livelingo import web_ui
+
+    monkeypatch.setattr(web_ui, "_state_path", lambda: tmp_path / "web_ui.json")
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    port = held.getsockname()[1]
+    held.close()
+    assert web_ui.reuse_running_page(port) is False
+
+    held = socket.socket()
+    held.bind(("127.0.0.1", port))
+    held.listen(1)
+    try:
+        assert web_ui.reuse_running_page(port) is True
+        assert "já está em uso" in capsys.readouterr().out
+        url = f"http://127.0.0.1:{port}/s/tok/"
+        web_ui.remember_page(url, port)
+        opened = []
+        monkeypatch.setattr(
+            web_ui.webbrowser, "open", lambda target: opened.append(target) or True
+        )
+        monkeypatch.setattr(web_ui, "page_responds", lambda target: target == url)
+        assert web_ui.reuse_running_page(port) is True
+        assert opened == [url]
+        assert "já está aberta" in capsys.readouterr().out
+    finally:
+        held.close()
+
+
+def test_busy_port_does_not_print_a_traceback(capsys):
+    import socket
+
+    from livelingo.web_ui import serve_web_ui
+
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    held.listen(1)
+    port = held.getsockname()[1]
+    pipe = SimpleNamespace(_on_language_swapped=None)
+    pipe.set_language_swap_callback = lambda cb: None
+    try:
+        serve_web_ui(pipe, lambda *a, **k: None, None, port=port, open_browser=False)
+    finally:
+        held.close()
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    assert "Traceback" not in captured.out
+    assert "já está em uso" in captured.out
+
+
+def test_command_palette_lists_every_command_in_four_desks():
+    from livelingo.command_help import iter_command_menu
+    from livelingo.web_page import command_palette, meeting_html
+
+    palette = command_palette("pt")
+    assert [group["title"] for group in palette] == [
+        "Sentence",
+        "Audio",
+        "Idiom",
+        "Session",
+    ]
+    got = [item["id"] for group in palette for item in group["items"]]
+    want = [row["id"] for row in iter_command_menu("pt") if row["kind"] == "cmd"]
+    assert sorted(got) == sorted(want)
+    by_id = {item["id"]: item for group in palette for item in group["items"]}
+    assert by_id["gg"]["fill"] == "gg"
+    assert by_id["eN"]["fill"] == "e"
+    assert by_id["q"]["fill"] == "q"
+    assert by_id["f6"]["fill"] is None
+    assert by_id["coach"]["section"] == "Coach"
+    assert by_id["f1"]["section"] == "Teclado"
+    blob = json.dumps(palette, ensure_ascii=False)
+    assert "API_KEY" not in blob
+    assert "GROQ" not in blob
+    page = meeting_html("tok")
+    assert "API_KEY" not in page
+    assert "GROQ" not in page
+    assert page.find(">Comandos</button>") < page.find(">Sair</button>")
+
+
+def test_favorite_search_matches_either_side_and_ignores_accents():
+    from livelingo.web_page import FAVORITE_JS, favorite_hit, meeting_html
+
+    assert favorite_hit("reuniao", "A reunião começou", "The meeting started")
+    assert favorite_hit("MEETING", "A reunião começou", "The meeting started")
+    assert favorite_hit("REUNIÃO", "A reunião começou", "other")
+    assert favorite_hit("faca", "Faça isso agora", "Do this now")
+    assert not favorite_hit("xyz", "A reunião começou", "The meeting started")
+    assert favorite_hit("   ", "qualquer", "anything")
+    page = meeting_html("tok")
+    assert "if (!favSet.has(el.dataset.n)) return;" in page
+    assert "fav-both" in page
+    if shutil.which("node") is None:
+        return
+    script = FAVORITE_JS + """
+const cases = [
+  ["reuniao", "A reunião começou", "The meeting started"],
+  ["meeting", "A reunião começou", "The meeting started"],
+  ["xyz", "A reunião começou", "The meeting started"],
+  ["  ", "qualquer", "anything"],
+  ["faca", "Faça isso agora", "Do this now"]
+];
+process.stdout.write(JSON.stringify(cases.map((row) => favoriteHit(row[0], row[1], row[2]))));
+"""
+    result = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    got = json.loads(result.stdout)
+    expect = [
+        favorite_hit(*row)
+        for row in (
+            ("reuniao", "A reunião começou", "The meeting started"),
+            ("meeting", "A reunião começou", "The meeting started"),
+            ("xyz", "A reunião começou", "The meeting started"),
+            ("  ", "qualquer", "anything"),
+            ("faca", "Faça isso agora", "Do this now"),
+        )
+    ]
+    assert got == expect
+
+
+def test_cmd_history_walks_like_the_tui():
+    import json
+    import shutil
+    import subprocess
+
+    from livelingo.web_page import CMD_HISTORY_JS, meeting_html
+
+    page = meeting_html("tok")
+    assert "function pushCmdHistory(" in page
+    assert "function stepCmdHistory(" in page
+    assert "!editing && !askingTarget && !suggestOpen && ev.key === \"ArrowUp\"" in page
+    if shutil.which("node") is None:
+        return
+    script = CMD_HISTORY_JS + """
+let list = [];
+list = pushCmdHistory(list, "gg");
+list = pushCmdHistory(list, "  ");
+list = pushCmdHistory(list, "enew bom dia");
+list = pushCmdHistory(list, "enew bom dia");
+list = pushCmdHistory(list, "fav");
+let step = stepCmdHistory(list, -1, "", "digitando", -1);
+const first = { index: step.index, draft: step.draft, value: step.value };
+step = stepCmdHistory(list, step.index, step.draft, step.value, -1);
+const older = step.value;
+step = stepCmdHistory(list, step.index, step.draft, step.value, 1);
+const back = step.value;
+step = stepCmdHistory(list, step.index, step.draft, step.value, 1);
+const draft = { index: step.index, value: step.value };
+let at = stepCmdHistory(list, -1, "", "", -1);
+at = stepCmdHistory(list, at.index, at.draft, at.value, -1);
+at = stepCmdHistory(list, at.index, at.draft, at.value, -1);
+at = stepCmdHistory(list, at.index, at.draft, at.value, -1);
+const capped = [];
+for (let n = 0; n < 105; n += 1) capped.push("c" + n);
+const kept = capped.reduce((acc, row) => pushCmdHistory(acc, row), []);
+process.stdout.write(JSON.stringify({
+  list,
+  first,
+  older,
+  back,
+  draft,
+  oldest: { value: at.value, changed: at.changed },
+  kept: kept.length,
+  keptHead: kept[0],
+  keptTail: kept[kept.length - 1]
+}));
+"""
+    result = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    got = json.loads(result.stdout)
+    assert got["list"] == ["gg", "enew bom dia", "fav"]
+    assert got["first"] == {"index": 2, "draft": "digitando", "value": "fav"}
+    assert got["older"] == "enew bom dia"
+    assert got["back"] == "fav"
+    assert got["draft"] == {"index": -1, "value": "digitando"}
+    assert got["oldest"] == {"value": "gg", "changed": False}
+    assert got["kept"] == 100
+    assert got["keptHead"] == "c5"
+    assert got["keptTail"] == "c104"
+
+
+def test_gg_and_gt_scroll_the_page_not_the_tui():
+    dispatched = []
+    hub = WebHub(_pipe(), lambda *a, **k: dispatched.append(a), None, token="t", port=1)
+
+    def first():
+        while not hub._q.empty():
+            hub._q.get_nowait()
+        return None
+
+    for raw, edge in (("gg", "top"), ("gt", "top"), ("[gg]", "top"), ("GG", "bottom"), ("gf", "bottom")):
+        first()
+        hub.submit(raw)
+        event = hub._q.get_nowait()
+        assert event["type"] == "scroll" and event["edge"] == edge
+    assert dispatched == []
+
+    hub.submit("g")
+    for _ in range(30):
+        if dispatched:
+            break
+        time.sleep(0.02)
+    assert dispatched
+    assert dispatched[0][2] == "g"
+
+
 def test_reload_visuals_keeps_hub_and_rereads_page():
     from livelingo import web_ui
 
@@ -684,6 +1078,7 @@ def test_reload_visuals_keeps_hub_and_rereads_page():
         assert web_ui.reload_visuals() is True
         assert web_ui.CURRENT is hub
         assert "Ouvido" in web_ui.meeting_html("t")
+        assert "A religar" in web_ui.meeting_html("t")
         assert "Atualizar" in web_ui.coach_html("t")
         assert "<button" not in web_ui.coach_html("t")
         assert web_ui.reload_visuals() is False
