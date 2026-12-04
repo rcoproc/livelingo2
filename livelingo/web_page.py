@@ -607,9 +607,6 @@ try {{
     overflow: auto;
     overflow-anchor: none;
     padding: 0.35rem 0.75rem 0.85rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
     scrollbar-width: thin;
     scrollbar-color: var(--line) transparent;
   }}
@@ -622,6 +619,7 @@ try {{
   .col.en .empty {{ color: var(--muted); }}
   #heard:has(.line) .empty,
   #translated:has(.line) .empty {{ display: none; }}
+  .line + .line {{ margin-top: 0.45rem; }}
   .line {{
     flex: 0 0 auto;
     font-family: var(--font-phrase);
@@ -647,6 +645,85 @@ try {{
   .col.en .line.on {{
     box-shadow: inset 3px 0 0 var(--en-accent);
     background: var(--line-on-en);
+  }}
+  /* Live Captions sit in a nested rail. Escuta stays the wide spoken card.
+     The two ticks are the caption mark. No word labels. */
+  .line.lc {{
+    position: relative;
+    margin-left: 1.65rem;
+    margin-right: 0.28rem;
+    padding: 0.38rem 0.62rem 0.42rem 0.72rem;
+    font-size: clamp(0.9rem, 1.08vw, 1.04rem);
+    line-height: 1.36;
+    letter-spacing: -0.012em;
+    border-radius: 0 12px 12px 0;
+    color: var(--ink);
+    background: color-mix(in srgb, var(--moss) 11%, var(--line-bg));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--moss) 28%, transparent);
+    animation: caption-in 0.32s ease both;
+  }}
+  .line.lc::before {{
+    content: "";
+    position: absolute;
+    left: -0.95rem;
+    top: 0.28rem;
+    bottom: 0.28rem;
+    width: 2px;
+    border-radius: 2px;
+    background: linear-gradient(
+      var(--moss),
+      color-mix(in srgb, var(--moss) 28%, transparent)
+    );
+  }}
+  .line.lc::after {{
+    content: "";
+    position: absolute;
+    left: -0.95rem;
+    top: 0.48rem;
+    width: 0.52rem;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--moss);
+    box-shadow: 0 0.28rem 0 var(--moss);
+  }}
+  .col.en .line.lc {{
+    color: var(--panel-en-ink);
+    background: color-mix(in srgb, var(--en-accent) 14%, var(--line-bg-en));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--en-accent) 32%, transparent);
+  }}
+  .line.lc:hover {{
+    background: color-mix(in srgb, var(--moss) 18%, var(--line-bg));
+  }}
+  .col.en .line.lc:hover {{
+    background: color-mix(in srgb, var(--en-accent) 22%, var(--line-bg-en));
+  }}
+  .line.lc.on {{
+    box-shadow:
+      inset 3px 0 0 var(--moss),
+      inset 0 0 0 1px color-mix(in srgb, var(--moss) 45%, transparent);
+    background: color-mix(in srgb, var(--moss) 20%, var(--line-bg));
+  }}
+  .col.en .line.lc.on {{
+    box-shadow:
+      inset 3px 0 0 var(--en-accent),
+      inset 0 0 0 1px color-mix(in srgb, var(--en-accent) 48%, transparent);
+    background: color-mix(in srgb, var(--en-accent) 24%, var(--line-bg-en));
+  }}
+  .line.lc .num {{
+    color: var(--moss);
+    font-size: 0.58rem;
+    min-width: 1.25rem;
+    margin-right: 0.32rem;
+  }}
+  .col.en .line.lc .num {{ color: var(--en-accent); }}
+  .line.lc .star {{ font-size: 0.95rem; }}
+  .line.lc + .line.lc {{ margin-top: 0.22rem; }}
+  @keyframes caption-in {{
+    from {{ opacity: 0; transform: translateX(8px); }}
+    to {{ opacity: 1; transform: none; }}
+  }}
+  @media (prefers-reduced-motion: reduce) {{
+    .line.lc {{ animation: none; }}
   }}
   .num {{
     display: inline-block;
@@ -939,6 +1016,10 @@ try {{
   }}
   html[data-type="sm"] .col.en .line {{ font-size: 0.98rem; }}
   html[data-type="lg"] .col.en .line {{ font-size: clamp(1.55rem, 2.15vw, 2.08rem); }}
+  html[data-type="sm"] .line.lc,
+  html[data-type="sm"] .col.en .line.lc {{ font-size: 0.84rem; }}
+  html[data-type="lg"] .line.lc,
+  html[data-type="lg"] .col.en .line.lc {{ font-size: clamp(1.05rem, 1.35vw, 1.24rem); }}
   .pipe {{
     display: flex;
     align-items: baseline;
@@ -1034,8 +1115,13 @@ try {{
     body.fav-both #stage.pane-en #heard-col,
     body.fav-both #stage.pane-heard #en-col {{ display: flex; }}
     .line {{ font-size: 1.28rem; }}
+    .line.lc {{ margin-left: 1.25rem; font-size: 1.02rem; }}
     html[data-type="sm"] .col.en .line {{ font-size: 1.02rem; }}
     html[data-type="lg"] .col.en .line {{ font-size: 1.72rem; }}
+    html[data-type="sm"] .line.lc,
+    html[data-type="sm"] .col.en .line.lc {{ font-size: 0.9rem; }}
+    html[data-type="lg"] .line.lc,
+    html[data-type="lg"] .col.en .line.lc {{ font-size: 1.22rem; }}
     header .mark {{ font-size: 1.25rem; }}
     .listen-meta {{ margin-left: 0; width: 100%; }}
   }}
@@ -1552,8 +1638,9 @@ function alignMate(line) {{
   const max = Math.max(0, other.scrollHeight - other.clientHeight);
   other.scrollTop = Math.max(0, Math.min(max, mate.offsetTop - viewTop));
 }}
-function upsertLine(parent, n, side, text) {{
+function upsertLine(parent, n, side, text, panel) {{
   const key = String(n);
+  const caption = panel === "lc";
   let el = parent.querySelector('.line[data-n="' + CSS.escape(key) + '"]');
   if (!el) {{
     el = document.createElement("p");
@@ -1562,6 +1649,8 @@ function upsertLine(parent, n, side, text) {{
     el.dataset.side = side;
     parent.appendChild(el);
   }}
+  el.classList.toggle("lc", caption);
+  el.setAttribute("aria-roledescription", caption ? "legenda" : "fala");
   el.replaceChildren();
   const num = document.createElement("span");
   num.className = "num";
@@ -1586,24 +1675,52 @@ function upsertLine(parent, n, side, text) {{
   return el;
 }}
 let stickQueued = false;
+function newestLine(el) {{
+  const lines = el.querySelectorAll(".line");
+  for (let i = lines.length - 1; i >= 0; i--) {{
+    if (!lines[i].hidden) return lines[i];
+  }}
+  return null;
+}}
+function tailScrollTop(offsetTop, offsetHeight, scrollHeight, clientHeight) {{
+  if (clientHeight <= 0) return scrollHeight;
+  // A phrase taller than the pane is read from its first line.
+  if (offsetHeight >= clientHeight) return offsetTop;
+  return Math.max(0, scrollHeight - clientHeight);
+}}
+function stickOne(el) {{
+  const last = newestLine(el);
+  if (!last) {{
+    el.scrollTop = el.scrollHeight;
+    return;
+  }}
+  el.scrollTop = tailScrollTop(
+    last.offsetTop, last.offsetHeight, el.scrollHeight, el.clientHeight
+  );
+}}
 function stickToTail() {{
   if (!followTail) return;
   ["heard", "translated"].forEach((id) => {{
     const el = document.getElementById(id);
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
+    if (el) stickOne(el);
   }});
   if (stickQueued) return;
   stickQueued = true;
   requestAnimationFrame(() => {{
-    stickQueued = false;
-    if (!followTail) return;
-    ["heard", "translated"].forEach((id) => {{
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.scrollTop = el.scrollHeight;
+    requestAnimationFrame(() => {{
+      stickQueued = false;
+      if (!followTail) return;
+      ["heard", "translated"].forEach((id) => {{
+        const el = document.getElementById(id);
+        if (el) stickOne(el);
+      }});
     }});
   }});
+}}
+function followListen() {{
+  pinned = false;
+  followTail = true;
+  stickToTail();
 }}
 function paintPair(msg) {{
   const heard = document.getElementById("heard");
@@ -1611,8 +1728,9 @@ function paintPair(msg) {{
   if (!heard || !translated) return;
   const n = msg.n == null ? "" : String(msg.n);
   if (!n) return;
-  upsertLine(heard, n, "heard", msg.heard || "");
-  upsertLine(translated, n, "translated", msg.translated || "");
+  const panel = msg.panel === "lc" ? "lc" : "voz";
+  upsertLine(heard, n, "heard", msg.heard || "", panel);
+  upsertLine(translated, n, "translated", msg.translated || "", panel);
   if (!pinned) markSelected(n);
   else markSelected(selectedN);
   applyView();
@@ -2082,6 +2200,7 @@ document.addEventListener("click", (ev) => {{
     send("l");
     return;
   }}
+  if (cmd === "go") followListen();
   if (cmd) send(cmd);
 }});
 function listenBySpace(ev) {{
@@ -2095,6 +2214,7 @@ function listenBySpace(ev) {{
   const tag = target && target.tagName ? target.tagName.toLowerCase() : "";
   if (target && (target.id === "cmd" || target.id === "fav-search" || target.isContentEditable || tag === "input" || tag === "textarea" || tag === "select" || tag === "button" || tag === "a")) return false;
   ev.preventDefault();
+  followListen();
   send("go");
   return true;
 }}

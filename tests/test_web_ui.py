@@ -153,6 +153,14 @@ def test_page_hides_secrets_and_coach_ignores_commands():
             assert 'target.id === "cmd"' in body
             assert 'target.id === "fav-search"' in body
             assert 'send("go")' in body
+            assert "function followListen(" in body
+            assert 'msg.panel === "lc" ? "lc" : "voz"' in body
+            assert 'el.classList.toggle("lc", caption)' in body
+            assert ".line.lc {" in body
+            assert ".line.lc::before" in body
+            assert "function tailScrollTop(" in body
+            assert 'if (cmd === "go") followListen();' in body
+            assert 'followListen();\n  send("go");' in body
             assert "listen-pulse" in body
             assert 'data-act="edit"' in body
             assert 'id="edit-ref"' in body
