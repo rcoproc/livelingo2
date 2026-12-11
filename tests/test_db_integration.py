@@ -268,6 +268,76 @@ def test_coach_result_en_then_pt_update_same_row(tmp_db):
     assert rows2[0]["spoken_en"].startswith("CAP is")
 
 
+def test_latest_used_session_is_the_reopened_one(tmp_db):
+    db.create_session("older", "Entrevista")
+    db.create_session("newer", "Vazia")
+    db.mark_session_used("newer", when="2026-01-02 00:00:00")
+    db.mark_session_used("older", when="2026-06-01 00:00:00")
+    row = db.latest_used_session()
+    assert row is not None
+    assert row[0] == "older"
+    assert row[1] == "Entrevista"
+
+
+def test_latest_used_session_empty(tmp_db):
+    assert db.latest_used_session() is None
+
+
+def test_init_backfill_prefers_activity_and_keeps_later_opens(tmp_path, monkeypatch):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO sessions (id, title, created_at) VALUES (?, ?, ?)",
+        ("old-active", "Entrevista", "2026-11-30 23:29:26"),
+    )
+    conn.execute(
+        "INSERT INTO sessions (id, title, created_at) VALUES (?, ?, ?)",
+        ("new-empty", "Nova", "2026-12-10 12:00:00"),
+    )
+    conn.execute(
+        """
+        CREATE TABLE chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            chunk_num INTEGER NOT NULL,
+            heard_text TEXT NOT NULL,
+            translated_text TEXT NOT NULL,
+            audio_path TEXT NOT NULL,
+            created_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO chunks (
+            session_id, chunk_num, heard_text, translated_text, audio_path, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        ("old-active", 1, "hi", "oi", "", "2026-12-11 02:00:00"),
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(db, "DB_PATH", str(path))
+    db.init_db()
+    assert db.latest_used_session()[0] == "old-active"
+
+    db.mark_session_used("new-empty", when="2026-12-12 00:00:00")
+    db.init_db()
+    assert db.latest_used_session()[0] == "new-empty"
+
+
 def test_delete_session_atomic(tmp_db):
     db.create_session("del-me", "X")
     db.insert_chunk("del-me", 1, "a", "b", "")

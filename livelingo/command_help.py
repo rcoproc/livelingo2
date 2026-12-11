@@ -86,6 +86,7 @@ _COMMANDS: list[dict[str, str]] = [
     {"id": "up_down", "group": "keys", "token": "↑ / ↓", "sort": "up-down"},
     # --- Sentence ---
     {"id": "c", "group": "sentence", "token": "c", "sort": "c"},
+    {"id": "z", "group": "sentence", "token": "z", "sort": "z"},
     {"id": "cls", "group": "sentence", "token": "cls", "sort": "cls"},
     {"id": "cls1", "group": "sentence", "token": "cls1", "sort": "cls1"},
     {"id": "cls2", "group": "sentence", "token": "cls2", "sort": "cls2"},
@@ -369,6 +370,11 @@ _I18N: dict[str, dict[str, str]] = {
         "title_up_down": "Command history",
         "desc_up_down": "In the command field, ↑ / ↓ walk previous commands (persisted under `.cache/cmd_history.txt`).",
         # Sentence
+        "title_z": "Stacked phrases",
+        "desc_z": (
+            "On the web page, z stacks each source phrase above its translation, "
+            "indented. z again restores the two columns."
+        ),
         "title_c": "Export Markdown",
         "desc_c": (
             "Export the session to a `.md` file. **Dual channel:** chronological body tags "
@@ -758,6 +764,11 @@ _I18N: dict[str, dict[str, str]] = {
         ),
         "title_up_down": "Histórico de comandos",
         "desc_up_down": "No campo de comando, ↑ / ↓ navegam comandos anteriores (salvos em `.cache/cmd_history.txt`).",
+        "title_z": "Lista empilhada",
+        "desc_z": (
+            "Na página, z empilha a origem em cima e a tradução embaixo, com recuo. "
+            "z de novo volta às duas colunas."
+        ),
         "title_c": "Exportar Markdown",
         "desc_c": (
             "Exporta a sessão para um `.md`. **Dois canais:** corpo cronológico com "
@@ -773,9 +784,9 @@ _I18N: dict[str, dict[str, str]] = {
         "title_cls2": "Limpar VOZ (direita)",
         "desc_cls2": "Limpa só a coluna **direita** de Tradução — VOZ mic + comandos (`#log`). Use `cls1` para LC, `cls` para tudo + Sistema.",
         "title_co": "Comentar último",
-        "desc_co": "Anexa um comentário de texto livre ao **último** chunk (SQLite; aparece no `l` com `#id`).",
+        "desc_co": "Anexa um comentário de texto livre ao **último** chunk (SQLite; aparece no `l` com `#id`). Na página, Enter abre o campo e a nota fica debaixo da frase.",
         "title_coN": "Comentar chunk N",
-        "desc_coN": "Comenta o **chunk N**. Formas: `coN` (pede texto) ou `coN texto`. Exemplo: `co3 observação`.",
+        "desc_coN": "Comenta o **chunk N**. Formas: `coN` (pede texto) ou `coN texto`. Exemplo: `co3 observação`. Na página o pedido abre o campo de comando.",
         "title_codN": "Apagar comentário #N",
         "desc_codN": "Apaga um comentário pelo id primário (`#id` da lista). Exemplo: `cod12`.",
         "title_d": "Apagar último",

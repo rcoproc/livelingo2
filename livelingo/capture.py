@@ -557,6 +557,24 @@ class Recorder:
                             )
                             continue
 
+            # PTT holds the mic until the second press. Open the utterance
+            # on the first captured block so that press flushes the whole
+            # window, including speech the energy detector had not marked yet.
+            if self._hold_until_manual_flush.is_set() and not in_speech:
+                in_speech = True
+                self._in_speech.set()
+                speech = list(preroll)
+                preroll.clear()
+                total_frames = sum(b.size for b in speech)
+                trailing_silence = 0
+                onset_count = 0
+                onset_quiet = 0
+                if self.on_listening:
+                    try:
+                        self.on_listening(True)
+                    except Exception:
+                        pass
+
             loud = self._block_is_speech(block, in_speech=in_speech)
             need_onset = self.onset_blocks
             if self._force_soft_listen.is_set():

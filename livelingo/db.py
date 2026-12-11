@@ -22,6 +22,11 @@ def _now():
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _stamp():
+    """Sortable open-time. Microseconds keep two opens in the same second in order."""
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
 def _ensure_column(cursor, table, column, col_def):
     cursor.execute(f"PRAGMA table_info({table})")
     cols = {row[1] for row in cursor.fetchall()}
@@ -66,7 +71,8 @@ def init_db():
     CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
     )
     """)
 
@@ -85,6 +91,7 @@ def init_db():
     """)
 
     # Migrate older DBs that predate performance columns.
+    _ensure_column(cursor, "sessions", "last_used_at", "TEXT")
     _ensure_column(cursor, "chunks", "created_at", "TEXT")
     _ensure_column(cursor, "chunks", "timing_json", "TEXT")
 
@@ -200,8 +207,48 @@ def init_db():
         """
     )
 
+    # Older databases have no open-time. Fill it once from the latest phrase,
+    # comment, favorite, coach answer, or synonym. Later opens are stamped
+    # explicitly and are not rewritten here.
+    _backfill_session_last_used(cursor)
+
     conn.commit()
     conn.close()
+
+
+def _backfill_session_last_used(cursor):
+    """Set last_used_at only where it is still empty."""
+    cursor.execute(
+        """
+        SELECT id, created_at FROM sessions
+        WHERE last_used_at IS NULL OR TRIM(COALESCE(last_used_at, '')) = ''
+        """
+    )
+    pending = cursor.fetchall()
+    for session_id, created_at in pending:
+        cursor.execute(
+            """
+            SELECT MAX(ts) FROM (
+                SELECT MAX(created_at) AS ts FROM chunks WHERE session_id = ?
+                UNION ALL
+                SELECT MAX(created_at) FROM chunk_comments WHERE session_id = ?
+                UNION ALL
+                SELECT MAX(created_at) FROM favorites WHERE session_id = ?
+                UNION ALL
+                SELECT MAX(created_at) FROM coach_results WHERE session_id = ?
+                UNION ALL
+                SELECT MAX(created_at) FROM synonyms WHERE session_id = ?
+            )
+            """,
+            (session_id, session_id, session_id, session_id, session_id),
+        )
+        activity = cursor.fetchone()[0]
+        candidates = [value for value in (activity, created_at) if value]
+        used = max(candidates) if candidates else ""
+        cursor.execute(
+            "UPDATE sessions SET last_used_at = ? WHERE id = ?",
+            (used, session_id),
+        )
 
 
 def create_session(session_id, title):
@@ -209,11 +256,49 @@ def create_session(session_id, title):
     cursor = conn.cursor()
     created_at = _now()
     cursor.execute(
-        "INSERT INTO sessions (id, title, created_at) VALUES (?, ?, ?)",
-        (session_id, title, created_at),
+        "INSERT INTO sessions (id, title, created_at, last_used_at) VALUES (?, ?, ?, ?)",
+        (session_id, title, created_at, created_at),
     )
     conn.commit()
     conn.close()
+
+
+def mark_session_used(session_id, when=None):
+    """Remember that this session was opened. ``when`` is for tests."""
+    session_id = (session_id or "").strip()
+    if not session_id:
+        return
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE sessions SET last_used_at = ? WHERE id = ?",
+        (when or _stamp(), session_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def latest_used_session():
+    """
+    Return (id, title, created_at) for the session opened most recently.
+
+    Empty last_used_at falls back to created_at. Returns None when there
+    are no sessions.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT id, title, created_at FROM sessions
+        ORDER BY COALESCE(NULLIF(TRIM(last_used_at), ''), created_at) DESC,
+                 created_at DESC,
+                 id DESC
+        LIMIT 1
+        """
+    )
+    row = cursor.fetchone()
+    conn.close()
+    return row
 
 
 def list_sessions(limit=5):

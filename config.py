@@ -116,8 +116,17 @@ GROQ_STT_TIMEOUT = _get_float("GROQ_STT_TIMEOUT", 20.0)
 #   STT_INITIAL_PROMPT=Réunion sur LiveLingo, VB-Cable, Whisper, Groq, Teams.
 STT_INITIAL_PROMPT = _get_str("STT_INITIAL_PROMPT", "")
 
-# Drop common silence hallucinations (e.g. "Legenda por …", "Thanks for watching").
+# Drop common silence hallucinations (e.g. "Legenda por …", "Legenda <Nome>",
+# bare "E aí", "Thanks for watching"). A longer line such as
+# "E aí, vai encarar?" is not on this list.
 STT_HALLUCINATION_FILTER = _get_bool("STT_HALLUCINATION_FILTER", True)
+# Whisper segment quality from Groq verbose_json and local faster-whisper.
+# Drop a segment when compression_ratio is above the max (repetition loop),
+# or when no_speech_prob is high and avg_logprob is below the floor.
+# Confident speech (logprob better than the floor) is kept.
+STT_NO_SPEECH_PROB = _get_float("STT_NO_SPEECH_PROB", 0.6)
+STT_LOGPROB_THRESHOLD = _get_float("STT_LOGPROB_THRESHOLD", -1.0)
+STT_COMPRESSION_RATIO_MAX = _get_float("STT_COMPRESSION_RATIO_MAX", 2.4)
 # Low-energy discard: ONLY near-silence + ultra-short text (1–2 words).
 # ≥3 words always kept — quiet "E aí, vai encarar?" must not be dropped.
 # Old defaults (rms=0.01, words≤6, sec≤2.5) false-positive on soft mics.
@@ -500,10 +509,10 @@ VAD_STUCK_SPEECH_MAX_SEC = _get_float("VAD_STUCK_SPEECH_MAX_SEC", 20.0)
 # --------------------------------------------------------------------------- #
 # UI mode
 # --------------------------------------------------------------------------- #
+# web     = local page on 127.0.0.1 (default). Same as: python main.py
+# tui     = Textual full-screen. Same as: python main.py --tui
 # classic = colorama prints + readline (legacy)
-# tui     = Textual full-screen: scrollable log + fixed listen status at bottom
-# web     = local page on 127.0.0.1 (same pipeline; TUI stays the default)
-UI_MODE = _get_str("UI_MODE", "tui").lower()
+UI_MODE = _get_str("UI_MODE", "web").lower()
 # Page bind. Any other host is forced back to loopback.
 WEB_UI_PORT = _get_int("WEB_UI_PORT", 8770)
 # Start TUI already in compact/minimal layout (menu strip hidden; command line stays).

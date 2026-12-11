@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import queue
 import shutil
 import subprocess
 import threading
@@ -15,6 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from livelingo.web_ui import (
     WebHub,
     build_app,
+    export_path,
     loopback_host,
     origin_ok,
     strip_rich,
@@ -133,6 +135,10 @@ def test_page_hides_secrets_and_coach_ignores_commands():
             assert body.find('id="notice"') < body.find('id="pipe"') < body.find('id="type-sm"')
             assert "Transcrevendo" in body
             assert "Traduzindo" in body
+            assert body.count('class="pipe-mark"') == 5
+            assert body.count('class="pipe-slash"') == 2
+            assert 'content: "○"' not in body
+            assert 'content: "●"' not in body
             assert "cerca de " in body
             assert 'id="type-sm"' in body
             assert 'id="type-md"' in body
@@ -143,6 +149,20 @@ def test_page_hides_secrets_and_coach_ignores_commands():
             assert 'html[data-type="lg"] .col.en .line' in body
             assert 'data-theme="dark"' in body
             assert 'id="swap-lang"' in body
+            assert 'id="src-flag"' in body
+            assert 'id="tgt-flag"' in body
+            assert "function paintFlag(" in body
+            for tone in (
+                "#009b3a",
+                "#3c3b6e",
+                "#c60b1e",
+                "#0055a4",
+                "#ffce00",
+                "#009246",
+                "#de2910",
+                "#bc002d",
+            ):
+                assert tone in body
             assert 'data-cmd="g"' in body
             assert 'id="listen"' in body
             assert 'data-cmd="go"' in body
@@ -150,9 +170,33 @@ def test_page_hides_secrets_and_coach_ignores_commands():
             assert ">Escuta</span>" in body
             assert ">espaço</kbd>" in body
             assert "function listenBySpace(" in body
+            assert "function sendGo(" in body
+            assert 'id="layout-btn"' in body
+            assert ">Empilhar</span>" in body
+            assert "fora do campo" not in body
+            assert 'data-act="layout"' in body
+            assert "function layoutByKey(" in body
             assert 'target.id === "cmd"' in body
             assert 'target.id === "fav-search"' in body
             assert 'send("go")' in body
+            assert "function followListen(" in body
+            assert 'msg.panel === "lc" ? "lc" : "voz"' in body
+            assert 'el.classList.toggle("lc", caption)' in body
+            assert 'msg.type === "comment"' in body
+            assert "function openServerComment(" in body
+            assert "function sendComment(" in body
+            assert 'input.dataset.mode === "comment"' in body
+            assert ".line .notes {" in body
+            assert ".line.lc {" in body
+            assert ".line.lc::before" in body
+            assert "color-mix(in srgb, var(--moss) 11%, var(--line-bg))" in body
+            assert "var(--en-accent) 14%" not in body
+            assert "var(--line-bg-en)" not in body.split(".line.lc {", 1)[1].split(".num {", 1)[0]
+            assert "function tailScrollTop(" in body
+            assert 'if (cmd === "go") {\n    sendGo();\n    return;\n  }' in body
+            assert 'if (now - goAt < 350) return;' in body
+            assert 'target.closest("#listen")' in body
+            assert 'followListen();\n  send("go");' in body
             assert "listen-pulse" in body
             assert 'data-act="edit"' in body
             assert 'id="edit-ref"' in body
@@ -167,7 +211,16 @@ def test_page_hides_secrets_and_coach_ignores_commands():
             assert 'data-cmd="l"' in body
             assert 'data-cmd="fav"' in body
             assert "function stickToTail(" in body
-            assert "followTail = true;\n      rememberCommand(text);\n      send(text);" in body
+            assert "function toggleAutoScroll(" in body
+            assert "Rolagem automática ligada." in body
+            assert "Rolagem automática desligada." in body
+            assert "Digite f5." in body
+            assert '"fill": "f5"' in body
+            assert "if (!bareReplay(text)) followTail = true;\n      rememberCommand(text);\n      send(text);" in body
+            assert "function bareReplay(" in body
+            assert "function rememberColumnScroll(" in body
+            assert "function restoreColumnScroll(" in body
+            assert "restoreColumnScroll(saved)" in body
             assert "livelingo-cmd-history" in body
             assert "function clearCmdLine(" in body
             assert 'ev.key === "u" || ev.key === "U"' in body
@@ -181,11 +234,32 @@ def test_page_hides_secrets_and_coach_ignores_commands():
             assert "ignora SOURCE/TARGET" not in body
             assert "overflow-anchor: none" in body
             assert "function alignMate(" in body
+            assert "function alignPairHeights(" in body
+            align_fn = body.split("function alignPairHeights()", 1)[1].split(
+                "function syncColumnScroll(", 1
+            )[0]
+            measured = align_fn.split("src.offsetHeight", 1)[1].split("});", 1)[0]
+            assert "minHeight" not in measured
+            assert "heights.push" in align_fn
+            assert "function syncColumnScroll(" in body
+            assert "function bindColumnScroll(" in body
+            assert 'heard.dataset.sync = "1"' in body
             call = body.find("markSelected(line.dataset.n);\n    alignMate(line);")
             assert call > body.find('closest(".star")')
             assert 'cmd === "fav" && b.id === "fav-btn" && viewMode === "fav"' in body
             assert 'send("l")' in body
+            assert "function paintHistory(" in body
+            assert "function showSavedList(" in body
+            assert 'msg.type === "words"' in body
+            assert ".line.settled" in body
+            assert "listStale = true" in body
             assert 'dataset.act = "fav"' in body
+            assert 'dataset.act = "copy"' in body
+            assert "function copyTargetPhrase(" in body
+            assert "Copiar frase" in body
+            assert "Frase copiada." in body
+            assert "frases copiadas." in body
+            assert 'closest(".copy")' in body
             assert "Histórico" in body
             assert 'id="hist-count"' in body
             mic_at = body.find('id="mic"')
@@ -206,7 +280,7 @@ def test_page_hides_secrets_and_coach_ignores_commands():
             assert 'id="cue"' in body
             assert '"title": "Sentence"' in body
             assert '"title": "Audio"' in body
-            assert '"title": "Idiom"' in body
+            assert '"title": "Idioma"' in body
             assert '"title": "Session"' in body
             coach = await client.get("/s/sekret/coach")
             coach_body = await coach.text()
@@ -483,6 +557,10 @@ def test_meeting_socket_sends_words_from_every_session(tmp_db):
     app = build_app(hub)
 
     async def go():
+        from livelingo import web_ui
+
+        stop = asyncio.Event()
+        pump = asyncio.create_task(web_ui._pump(hub, stop))
         client = TestClient(TestServer(app))
         await client.start_server()
         try:
@@ -493,7 +571,16 @@ def test_meeting_socket_sends_words_from_every_session(tmp_db):
             ) as ws:
                 assert (await ws.receive_json())["type"] == "status"
                 history = await ws.receive_json()
-                folded = [word.casefold() for word in history["words"]]
+                assert history["type"] == "history"
+                assert "words" not in history
+                words = None
+                for _ in range(40):
+                    msg = await asyncio.wait_for(ws.receive_json(), timeout=2)
+                    if msg.get("type") == "words":
+                        words = msg.get("words")
+                        break
+                assert words is not None
+                folded = [word.casefold() for word in words]
                 assert "casa" in folded
                 assert "household" not in folded
                 assert "remains" not in folded
@@ -507,6 +594,8 @@ def test_meeting_socket_sends_words_from_every_session(tmp_db):
                 assert card["spoken"] == "I would measure it."
         finally:
             await client.close()
+            hub.push({"type": "__bye__"})
+            await asyncio.wait_for(pump, timeout=2)
 
     asyncio.run(go())
 
@@ -545,6 +634,391 @@ def test_e_number_opens_in_the_page():
             break
         time.sleep(0.02)
     assert dispatched[0][2] == "enew oi"
+
+
+def test_session_pairs_reads_the_comment_map_once():
+    calls = {"map": 0, "one": 0}
+    pipe = _pipe()
+    pipe.get_full_transcript = lambda: [
+        (3, "oi", "hi", "", {"source": "livecaptions"}),
+        (4, "voz", "voice", "", {}),
+    ]
+
+    def _map():
+        calls["map"] += 1
+        return {3: [(9, "nota", "t")]}
+
+    def _one(_n):
+        calls["one"] += 1
+        return []
+
+    pipe.get_comments_map = _map
+    pipe.get_comments_for_chunk = _one
+    hub = WebHub(pipe, lambda *a, **k: None, None, token="t", port=1)
+    rows = hub.session_pairs()
+    assert calls == {"map": 1, "one": 0}
+    assert rows[0]["panel"] == "lc"
+    assert rows[0]["notes"] == [{"id": 9, "text": "nota"}]
+    assert "notes" not in rows[1]
+
+
+def test_archive_words_skip_a_second_scan(monkeypatch):
+    calls = {"n": 0}
+
+    def _load(_self):
+        calls["n"] += 1
+        return ["casa"]
+
+    monkeypatch.setattr(WebHub, "_load_archive_words", _load)
+    hub = WebHub(_pipe(), lambda *a, **k: None, None, token="t", port=1)
+    assert hub.archive_words() == ["casa"]
+    assert hub.archive_words() == ["casa"]
+    assert calls["n"] == 1
+
+
+def test_o_asks_on_the_page_and_o_word_explains():
+    dispatched = []
+    stored = []
+
+    class Lookup:
+        def explain(self, word):
+            return f"**Significado** de {word}\n- rápido"
+
+    pipe = _pipe()
+    pipe.add_synonym = lambda word, text: stored.append((word, text))
+    hub = WebHub(pipe, lambda *args, **kwargs: dispatched.append(args), Lookup(), token="t", port=1)
+
+    hub.submit("o")
+    opened = hub._q.get_nowait()
+    assert opened["type"] == "ask" and opened["kind"] == "synonym"
+    assert dispatched == []
+
+    hub.submit("[o fast]")
+    time.sleep(0.4)
+    assert stored == [("fast", "**Significado** de fast\n- rápido")]
+    assert dispatched == []
+    events = []
+    while not hub._q.empty():
+        events.append(hub._q.get_nowait())
+    assert events[-1]["type"] == "synonym"
+    assert events[-1]["word"] == "fast"
+    assert "rápido" in events[-1]["text"]
+
+    hub.submit("ok")
+    time.sleep(0.2)
+    assert dispatched
+
+
+def _collect(hub, predicate, timeout=2.0):
+    events = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            events.append(hub._q.get(timeout=0.05))
+        except queue.Empty:
+            if predicate(events):
+                return events
+            continue
+        if predicate(events):
+            return events
+    return events
+
+
+def test_c_asks_for_a_title_and_exports_markdown(monkeypatch):
+    import config as cfg
+
+    monkeypatch.setattr(cfg, "GROQ_API_KEY", "")
+    dispatched = []
+    pipe = _pipe()
+    rows = [(1, "oi", "hi", "", {})]
+    pipe.get_full_transcript = lambda: []
+    hub = WebHub(pipe, lambda *args, **kwargs: dispatched.append(args), None, token="t", port=1)
+
+    hub.submit("c")
+    missing = hub._q.get_nowait()
+    assert missing["type"] == "notice"
+    assert "Nenhuma frase" in missing["text"]
+    assert dispatched == []
+
+    pipe.get_full_transcript = lambda: list(rows)
+    hub.submit("[c]")
+    asked = hub._q.get_nowait()
+    assert asked["type"] == "ask" and asked["kind"] == "export"
+    assert dispatched == []
+
+    writes = []
+    gate = threading.Event()
+
+    def _write(pipeline, title, summary_text="", transcript=None):
+        writes.append((title, summary_text, list(transcript or [])))
+        return "2026-12-11_reuniao.md", "# Reunião\n"
+
+    def _summary(pipeline, transcript, on_progress=None):
+        if on_progress:
+            on_progress("Resumo IA: parte 1/2 (~12 tok)…")
+        assert gate.wait(5.0)
+        return "## Feito"
+
+    monkeypatch.setattr("livelingo.session_export.write_session_markdown", _write)
+    monkeypatch.setattr("livelingo.session_export.summarize_transcript", _summary)
+    monkeypatch.setattr("livelingo.session_export.summary_available", lambda: True)
+    # The file name has to exist before the hub will publish the link.
+    monkeypatch.setattr(
+        "livelingo.web_ui.export_path",
+        lambda name: __import__("pathlib").Path(name) if name.endswith(".md") else None,
+    )
+
+    hub.submit("c Reunião")
+    events = _collect(
+        hub,
+        lambda found: any(ev.get("phase") == "summary" for ev in found),
+    )
+    phases = [ev.get("phase") for ev in events if ev.get("type") == "export"]
+    assert phases[:3] == ["work", "ready", "summary"]
+    ready = next(ev for ev in events if ev.get("phase") == "ready")
+    assert ready["name"] == "2026-12-11_reuniao.md"
+    assert "Transcrição pronta" in ready["text"]
+    assert all(ev.get("type") != "download" for ev in events)
+    assert all("# Reunião" not in str(ev.get("text") or "") for ev in events)
+    summary = next(ev for ev in events if ev.get("phase") == "summary")
+    assert summary["text"] == "Resumo: parte 1/2 (~12 tok)…"
+    assert summary["name"] == "2026-12-11_reuniao.md"
+    assert writes == [("Reunião", "", rows)]
+
+    hub.submit("cls")
+    cleared = _collect(hub, lambda found: any(ev.get("text") == "Tela limpa." for ev in found))
+    assert any(ev.get("text") == "Tela limpa." for ev in cleared)
+
+    hub.submit("c Outro")
+    busy = _collect(hub, lambda found: any(ev.get("phase") == "busy" for ev in found))
+    assert any("ainda está em andamento" in ev.get("text", "") for ev in busy)
+    assert writes == [("Reunião", "", rows)]
+
+    gate.set()
+    done = _collect(
+        hub,
+        lambda found: any("Resumo incluído" in ev.get("text", "") for ev in found),
+    )
+    assert any(ev.get("phase") == "ready" and "Resumo incluído" in ev["text"] for ev in done)
+    assert writes == [
+        ("Reunião", "", rows),
+        ("Reunião", "## Feito", rows),
+    ]
+    assert dispatched == []
+
+
+def test_c_without_a_key_links_the_file_once(monkeypatch, tmp_path):
+    import config as cfg
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cfg, "GROQ_API_KEY", "")
+    pipe = _pipe()
+    pipe.get_full_transcript = lambda: [(1, "oi", "hi", "", {})]
+    hub = WebHub(pipe, lambda *a, **k: None, None, token="t", port=1)
+    target = tmp_path / "2026-12-11_reuniao.md"
+
+    def _write(pipeline, title, summary_text="", transcript=None):
+        target.write_text("# sem resumo\n", encoding="utf-8")
+        return target.name, "# sem resumo\n"
+
+    monkeypatch.setattr("livelingo.session_export.write_session_markdown", _write)
+    hub.submit("c Reunião")
+    events = _collect(
+        hub,
+        lambda found: any(ev.get("phase") == "ready" for ev in found),
+    )
+    ready = [ev for ev in events if ev.get("type") == "export" and ev.get("phase") == "ready"]
+    assert len(ready) == 1
+    assert ready[0]["text"] == "Arquivo pronto: 2026-12-11_reuniao.md."
+    assert hub.known_export(target.name) == target.resolve()
+    time.sleep(0.2)
+    while True:
+        try:
+            events.append(hub._q.get_nowait())
+        except queue.Empty:
+            break
+    assert [ev.get("phase") for ev in events if ev.get("type") == "export"] == [
+        "work",
+        "ready",
+    ]
+
+
+def test_export_path_stays_in_the_working_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    good = tmp_path / "2026-12-11_reuniao.md"
+    good.write_text("# ok\n", encoding="utf-8")
+    assert export_path(good.name) == good.resolve()
+    assert export_path("../" + good.name) is None
+    assert export_path(good.name + "/../../etc/passwd") is None
+    assert export_path("2026-12-11_../secret.md") is None
+    assert export_path("not.md") is None
+    assert export_path("") is None
+    outside = tmp_path / "out"
+    outside.mkdir()
+    secret = outside / "2026-12-11_secret.md"
+    secret.write_text("nope", encoding="utf-8")
+    link = tmp_path / "2026-12-11_secret.md"
+    link.symlink_to(secret)
+    assert export_path(link.name) is None
+
+
+def test_export_file_route_serves_only_a_remembered_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    name = "2026-12-11_reuniao.md"
+    path = tmp_path / name
+    path.write_text("# ok\n", encoding="utf-8")
+    other = tmp_path / "2026-12-11_outro.md"
+    other.write_text("secreto\n", encoding="utf-8")
+    hub = WebHub(_pipe(), lambda *a, **k: None, None, token="sekret", port=1)
+    assert hub.remember_export(name)
+    assert hub.known_export(other.name) is None
+    app = build_app(hub)
+
+    async def go():
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            missing = await client.get(f"/s/sekret/export/{other.name}")
+            assert missing.status == 404
+            stolen = await client.get("/s/nope/export/" + name)
+            assert stolen.status == 404
+            got = await client.get(f"/s/sekret/export/{name}")
+            assert got.status == 200
+            disposition = got.headers.get("Content-Disposition", "")
+            assert "attachment" in disposition
+            assert name in disposition
+            assert got.headers.get("Cache-Control") == "no-store"
+            assert await got.text() == "# ok\n"
+        finally:
+            await client.close()
+
+    asyncio.run(go())
+
+
+def test_page_documents_dictionary_and_markdown_export():
+    from livelingo.web_page import meeting_html
+
+    page = meeting_html("tok")
+    assert "function openDict(" in page
+    assert "function saveMarkdown(" in page
+    assert "function paintExport(" in page
+    assert "function openSynonymAsk(" in page
+    assert "function openExportAsk(" in page
+    assert 'dataset.mode = "synonym"' in page
+    assert 'dataset.mode = "export"' in page
+    assert 'msg.type === "synonym"' in page
+    assert 'msg.type === "export"' in page
+    assert 'msg.type === "download"' in page
+    assert 'id="dict"' in page
+    assert 'id="export-bar"' in page
+    assert 'id="export-link"' in page
+    assert "Dicionário e sinônimos" in page
+    assert "Exporta a sessão em Markdown" in page
+    assert "no mesmo link" in page
+    assert "function toggleLayout(" in page
+    assert "function bareLayout(" in page
+    assert 'id="stack"' in page
+    assert "Lista empilhada." in page
+    assert "Duas colunas." in page
+    assert "volta às duas colunas" in page
+    assert "body.layout-stack main" in page
+    assert "grid-column: 1 / -1" in page
+    assert "#heard, #translated, #stack" in page
+    assert 'body.layout-stack .pair .line[data-side="translated"]' in page
+    assert "function offsetInScroller(" in page
+    assert "var(--en-accent) 14%" not in page
+    if shutil.which("node") is None:
+        return
+    script = page[page.rfind("<script>") + len("<script>") : page.rfind("</script>")]
+    result = subprocess.run(
+        ["node", "--check"],
+        input=script,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_co_asks_on_the_page_and_co_text_saves():
+    dispatched = []
+    saved = []
+    pipe = _pipe()
+    pipe.history = [(12, "bom dia", "good morning", "")]
+    pipe.history_lock = threading.Lock()
+    pipe.get_full_transcript = lambda: list(pipe.history)
+    pipe.get_heard_by_chunk = lambda n: "bom dia" if int(n) == 12 else None
+
+    def _add(n, text):
+        saved.append((n, text))
+        return (7, "2026-12-04 02:40:00")
+
+    pipe.add_comment = _add
+    hub = WebHub(pipe, lambda *a, **k: dispatched.append(a), None, token="t", port=1)
+
+    hub.submit("co")
+    opened = hub._q.get_nowait()
+    assert opened == {"type": "comment", "n": 12, "heard": "bom dia"}
+    assert dispatched == []
+    assert saved == []
+
+    hub.submit("[co12]")
+    again = hub._q.get_nowait()
+    assert again["type"] == "comment" and again["n"] == 12
+    assert dispatched == []
+
+    hub.submit("co99")
+    missing = hub._q.get_nowait()
+    assert missing["type"] == "notice"
+    assert "99" in missing["text"]
+    assert dispatched == []
+
+    hub.submit("co12 tradução dura")
+    time.sleep(0.35)
+    assert saved == [(12, "tradução dura")]
+    assert dispatched == []
+    events = []
+    while not hub._q.empty():
+        events.append(hub._q.get_nowait())
+    assert events[0]["text"] == "Comentário #7 salvo na frase 12."
+    assert events[1] == {
+        "type": "note",
+        "n": "12",
+        "id": 7,
+        "text": "tradução dura",
+    }
+
+    pipe.get_comments_for_chunk = lambda n: (
+        [(7, "tradução dura", "2026-12-04")] if int(n) == 12 else []
+    )
+    pair = hub.session_pairs()[0]
+    assert pair["notes"] == [{"id": 7, "text": "tradução dura"}]
+
+
+def test_cod_removes_the_note_without_the_terminal():
+    dispatched = []
+    removed = []
+    pipe = _pipe()
+
+    def _delete(cid):
+        removed.append(cid)
+        return True
+
+    pipe.delete_comment = _delete
+    hub = WebHub(pipe, lambda *a, **k: dispatched.append(a), None, token="t", port=1)
+    hub.submit("cod7")
+    time.sleep(0.35)
+    assert removed == [7]
+    assert dispatched == []
+    events = []
+    while not hub._q.empty():
+        events.append(hub._q.get_nowait())
+    assert events[0]["text"] == "Comentário #7 apagado."
+    assert events[1] == {"type": "note-del", "id": 7}
+
+    hub.submit("coach")
+    time.sleep(0.2)
+    assert removed == [7]
 
 
 def test_release_server_survives_cancel():
@@ -684,6 +1158,145 @@ def test_sigint_stops_the_server_without_a_traceback():
     assert "Traceback" not in proc.stdout
     assert "CLEAN" in proc.stdout
     assert "encerrando" in proc.stdout
+
+
+def test_ctrl_c_with_open_page_socket_stays_quiet():
+    """An open meeting socket must not log CancelledError on Ctrl+C."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    state = root / ".cache" / "web_ui.json"
+    backup = state.read_bytes() if state.exists() else None
+    script = (
+        "import asyncio, json, os, signal, sys, threading, time\n"
+        f"sys.path.insert(0, {str(root)!r})\n"
+        "from pathlib import Path\n"
+        "from types import SimpleNamespace\n"
+        "from livelingo.web_ui import serve_web_ui\n"
+        "pipe = SimpleNamespace(\n"
+        "    stop_event=threading.Event(),\n"
+        "    _on_language_swapped=None,\n"
+        "    is_sound_enabled=lambda: False,\n"
+        "    is_mic_muted=lambda: False,\n"
+        ")\n"
+        "pipe.set_language_swap_callback = lambda cb: None\n"
+        "def hold():\n"
+        "    from aiohttp import ClientSession\n"
+        "    state = Path('.cache') / 'web_ui.json'\n"
+        "    url = ''\n"
+        "    deadline = time.time() + 4\n"
+        "    while time.time() < deadline:\n"
+        "        try:\n"
+        "            data = json.loads(state.read_text(encoding='utf-8'))\n"
+        "            if int(data.get('pid') or 0) == os.getpid() and data.get('url'):\n"
+        "                url = str(data['url'])\n"
+        "                break\n"
+        "        except Exception:\n"
+        "            pass\n"
+        "        time.sleep(0.05)\n"
+        "    if not url:\n"
+        "        print('NO_URL', flush=True)\n"
+        "        os.kill(os.getpid(), signal.SIGINT)\n"
+        "        return\n"
+        "    print('HAVE_URL', flush=True)\n"
+        "    ws_url = url.replace('http://', 'ws://', 1) + 'ws'\n"
+        "    origin = 'http://127.0.0.1:' + str(int(data['port']))\n"
+        "    async def _stay():\n"
+        "        async with ClientSession(trust_env=False) as session:\n"
+        "            async with session.ws_connect(\n"
+        "                ws_url, headers={'Origin': origin}\n"
+        "            ) as ws:\n"
+        "                await ws.receive()\n"
+        "                print('SOCKET_OPEN', flush=True)\n"
+        "                Path('__ll_sock.txt').write_text('1', encoding='utf-8')\n"
+        "                await asyncio.sleep(20)\n"
+        "    def _run():\n"
+        "        try:\n"
+        "            asyncio.run(_stay())\n"
+        "        except Exception as exc:\n"
+        "            print('CLIENT_' + type(exc).__name__, flush=True)\n"
+        "            Path('__ll_sock.txt').write_text(\n"
+        "                'ERR ' + type(exc).__name__, encoding='utf-8'\n"
+        "            )\n"
+        "    threading.Thread(target=_run, daemon=True).start()\n"
+        "    deadline = time.time() + 4\n"
+        "    while time.time() < deadline and not Path('__ll_sock.txt').exists():\n"
+        "        time.sleep(0.05)\n"
+        "    time.sleep(0.2)\n"
+        "    os.kill(os.getpid(), signal.SIGINT)\n"
+        "    time.sleep(0.05)\n"
+        "    os.kill(os.getpid(), signal.SIGINT)\n"
+        "threading.Thread(target=hold, daemon=True).start()\n"
+        "serve_web_ui(\n"
+        "    pipe, lambda *a, **k: None, None, port=18771, open_browser=False\n"
+        ")\n"
+        "print('CLEAN')\n"
+    )
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=env,
+        )
+    finally:
+        marker = root / "__ll_sock.txt"
+        if marker.exists():
+            marker.unlink()
+        if backup is None:
+            if state.exists():
+                state.unlink()
+        else:
+            state.write_bytes(backup)
+    assert proc.returncode == 0, proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "Traceback" not in proc.stdout
+    assert "Unhandled exception" not in proc.stderr
+    assert "CancelledError" not in proc.stderr
+    assert "SOCKET_OPEN" in proc.stdout
+    assert "CLEAN" in proc.stdout
+    assert "encerrando" in proc.stdout
+
+
+def test_ctrl_c_uses_signal_module_when_the_loop_cannot(monkeypatch):
+    import signal
+
+    from livelingo.web_ui import _bind_ctrl_c
+
+    stop = asyncio.Event()
+    hits = []
+    scheduled = []
+
+    class Loop:
+        def add_signal_handler(self, *_args):
+            raise NotImplementedError
+
+        def call_soon_threadsafe(self, fn):
+            scheduled.append(fn)
+
+    installed = {}
+
+    def fake_signal(sig, handler):
+        installed["handler"] = handler
+        return "previous"
+
+    monkeypatch.setattr(signal, "signal", fake_signal)
+    monkeypatch.setattr(signal, "getsignal", lambda _sig: "previous")
+    restore = _bind_ctrl_c(Loop(), stop, lambda: hits.append(1))
+    installed["handler"](signal.SIGINT, None)
+    assert scheduled
+    scheduled[0]()
+    assert hits == [1]
+    assert stop.is_set()
+    restore()
+    assert installed["handler"] == "previous"
 
 
 def test_l_and_fav_stay_on_the_page_and_star_toggles():
@@ -920,7 +1533,7 @@ def test_command_palette_lists_every_command_in_four_desks():
     assert [group["title"] for group in palette] == [
         "Sentence",
         "Audio",
-        "Idiom",
+        "Idioma",
         "Session",
     ]
     got = [item["id"] for group in palette for item in group["items"]]
@@ -931,6 +1544,20 @@ def test_command_palette_lists_every_command_in_four_desks():
     assert by_id["eN"]["fill"] == "e"
     assert by_id["q"]["fill"] == "q"
     assert by_id["f6"]["fill"] is None
+    assert by_id["o"]["fill"] == "o"
+    assert by_id["c"]["fill"] == "c"
+    assert by_id["o"]["title"] == "Dicionário e sinônimos"
+    assert "Dicionário e sinônimos" in by_id["o"]["desc"]
+    assert by_id["z"]["fill"] == "z"
+    assert by_id["z"]["title"] == "Lista empilhada"
+    assert "volta às duas colunas" in by_id["z"]["desc"]
+    assert "…" not in by_id["z"]["desc"]
+    assert len(by_id["z"]["desc"]) <= 168
+    assert "Exporta a sessão em Markdown" in by_id["c"]["desc"]
+    assert "…" not in by_id["o"]["desc"]
+    assert "…" not in by_id["c"]["desc"]
+    assert len(by_id["o"]["desc"]) <= 168
+    assert len(by_id["c"]["desc"]) <= 168
     assert by_id["coach"]["section"] == "Coach"
     assert by_id["f1"]["section"] == "Teclado"
     blob = json.dumps(palette, ensure_ascii=False)
@@ -991,7 +1618,10 @@ def test_cmd_history_walks_like_the_tui():
     page = meeting_html("tok")
     assert "function pushCmdHistory(" in page
     assert "function stepCmdHistory(" in page
-    assert "!editing && !askingTarget && !suggestOpen && ev.key === \"ArrowUp\"" in page
+    assert "function commandReady(" in page
+    assert "askingSynonym" in page
+    assert "askingExport" in page
+    assert 'commandReady() && !suggestOpen && ev.key === "ArrowUp"' in page
     if shutil.which("node") is None:
         return
     script = CMD_HISTORY_JS + """

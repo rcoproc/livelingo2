@@ -20,8 +20,10 @@ import os
 import queue
 import re
 import secrets
+import signal
 import socket
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -52,8 +54,20 @@ _PAIR_HEAD = re.compile(
 )
 # ``e`` and ``e248`` edit in the page. The TUI path reads the terminal.
 _EDIT_CMD = re.compile(r"^e\s*(\d+)?$", re.IGNORECASE)
+# ``co`` / ``coN`` ask on the page. ``coN texto`` saves at once.
+# ``codN`` deletes. Neither path may read the terminal.
+_COMMENT_CMD = re.compile(r"^co(\d+)?(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+_COMMENT_DEL = re.compile(r"^cod(\d+)$", re.IGNORECASE)
 # Bare ``t`` asks for the target on the page. ``t ES`` still dispatches.
 _TARGET_ASK = re.compile(r"^t$", re.IGNORECASE)
+# ``o`` asks for the word. ``o palavra`` looks it up. Never reads the terminal.
+_SYNONYM_CMD = re.compile(r"^o(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+# ``c`` asks for the title. ``c Título`` writes the markdown. Not ``co`` or ``cls``.
+_EXPORT_CMD = re.compile(r"^c(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+# Basename this process may serve: ``YYYY-MM-DD_slug.md`` in the working directory.
+_EXPORT_NAME = re.compile(
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}_[A-Za-z0-9][A-Za-z0-9_-]{0,180}\.md$"
+)
 _TARGET_CODES = ("EN", "PT", "ES", "FR", "DE", "IT", "ZH", "JA")
 
 _STAGE_ALIAS = {
@@ -78,6 +92,8 @@ _MAX_CMD = 400
 _MAX_EDIT = 2000
 _Q_MAX = 400
 _MAX_PAIRS = 800
+# Heard words from every session. Rebuilt at most once per this window.
+_WORDS_TTL_S = 120.0
 CURRENT: Optional["WebHub"] = None
 
 
@@ -134,6 +150,27 @@ def new_token() -> str:
     return secrets.token_urlsafe(18)
 
 
+def export_path(name: str) -> Optional[Path]:
+    """A markdown file this process wrote in the working directory.
+
+    Rejects other directories, ``..``, and a link that resolves outside
+    the working directory. The page token is not part of the name.
+    """
+    base = (name or "").replace("\\", "/").strip()
+    if not base or "/" in base or base != Path(base).name:
+        return None
+    if not _EXPORT_NAME.fullmatch(base):
+        return None
+    try:
+        root = Path.cwd().resolve()
+        path = (root / base).resolve()
+    except OSError:
+        return None
+    if path.parent != root or not path.is_file():
+        return None
+    return path
+
+
 class WebHub:
     """Thread-safe event fan-out. ``publish`` / ``on_ui`` never block the pipeline."""
 
@@ -163,6 +200,11 @@ class WebHub:
         self._clients: list[tuple[Any, str]] = []
         self._clients_lock = threading.Lock()
         self._cmd_lock = threading.Lock()
+        self._export_lock = threading.Lock()
+        self._exports: set[str] = set()
+        self._words_lock = threading.Lock()
+        self._words_cache: list[str] | None = None
+        self._words_at = 0.0
 
     def set_speaking(self, on: bool) -> None:
         self.speaking = bool(on)
@@ -410,6 +452,10 @@ class WebHub:
             return
         if self._open_edit_command(text):
             return
+        if self._open_comment_command(text):
+            return
+        if self._open_comment_delete(text):
+            return
         if self._open_target_prompt(text):
             return
         if self._open_list_command(text):
@@ -417,6 +463,10 @@ class WebHub:
         if self._open_clear_command(text):
             return
         if self._open_scroll_command(text):
+            return
+        if self._open_synonym_command(text):
+            return
+        if self._open_export_command(text):
             return
 
         def _run() -> None:
@@ -471,6 +521,109 @@ class WebHub:
         self.push({"type": "edit", "n": int(num), "text": str(heard)})
         return True
 
+    def _bare_command(self, text: str) -> str:
+        probe = (text or "").strip()
+        if len(probe) >= 2 and probe[0] == "[" and probe[-1] == "]":
+            probe = probe[1:-1].strip()
+        return probe
+
+    def _chunk_row(self, num: int):
+        for entry in self._transcript_rows():
+            try:
+                if int(entry[0]) == int(num):
+                    return entry
+            except (TypeError, ValueError, IndexError):
+                continue
+        return None
+
+    def _comment_target(self, digits: str | None) -> tuple[int | None, str]:
+        """Chunk to comment, or ``(None, notice)`` when it cannot be commented."""
+        if digits:
+            num = int(digits)
+            if num < 1:
+                return None, "Escolha a frase pelo número."
+            row = self._chunk_row(num)
+            if row is None:
+                try:
+                    heard = self.pipeline.get_heard_by_chunk(num) or ""
+                except Exception as exc:
+                    return None, f"Comentário: {exc}"
+                if not heard:
+                    return None, f"Frase {num} não está no histórico."
+                return num, str(heard)
+            heard = str(row[1] or "") if len(row) > 1 else ""
+            return num, heard
+        num, heard = self._last_chunk()
+        if num is None:
+            return None, "Nenhuma frase para comentar."
+        return num, heard
+
+    def _open_comment_command(self, text: str) -> bool:
+        """``co`` / ``coN`` ask in the page. ``coN texto`` saves without stdin."""
+        match = _COMMENT_CMD.match(self._bare_command(text))
+        if not match:
+            return False
+        num, heard = self._comment_target(match.group(1))
+        if num is None:
+            self.push({"type": "notice", "text": heard})
+            return True
+        inline = (match.group(2) or "").strip()
+        if inline:
+            self.submit_comment(num, inline)
+            return True
+        self.push({"type": "comment", "n": int(num), "heard": heard})
+        return True
+
+    def _open_comment_delete(self, text: str) -> bool:
+        """``codN`` removes one note and tells the page. No terminal confirm."""
+        match = _COMMENT_DEL.match(self._bare_command(text))
+        if not match:
+            return False
+        self.submit_comment_delete(int(match.group(1)))
+        return True
+
+    def _notes_from_rows(self, rows) -> list[dict]:
+        notes = []
+        for item in rows or []:
+            try:
+                cid = int(item[0])
+                body = str(item[1] or "").strip()
+            except (TypeError, ValueError, IndexError):
+                continue
+            if cid and body:
+                notes.append({"id": cid, "text": body})
+        return notes
+
+    def _notes_index(self) -> dict[int, list[dict]] | None:
+        """Every note under one lock. None means the pipeline has no map yet."""
+        getter = getattr(self.pipeline, "get_comments_map", None)
+        if not callable(getter):
+            return None
+        try:
+            raw = getter() or {}
+        except Exception:
+            return {}
+        index: dict[int, list[dict]] = {}
+        for key, rows in raw.items():
+            try:
+                num = int(key)
+            except (TypeError, ValueError):
+                continue
+            notes = self._notes_from_rows(rows)
+            if notes:
+                index[num] = notes
+        return index
+
+    def _notes_for(self, num: int) -> list[dict]:
+        getter = getattr(self.pipeline, "get_comments_for_chunk", None)
+        if not callable(getter):
+            return []
+        try:
+            rows = getter(num) or []
+        except Exception:
+            return []
+        return self._notes_from_rows(rows)
+
     def _open_target_prompt(self, text: str) -> bool:
         """Ask the target language on the page. Never reads the terminal."""
         probe = text.strip()
@@ -524,8 +677,13 @@ class WebHub:
     def session_pairs(self) -> list[dict]:
         """Phrases already stored for this session, then any live line not saved yet."""
         ordered: dict[str, dict] = {}
+        notes_by_chunk = self._notes_index()
+        try:
+            from .db import is_livecaptions_timing
+        except Exception:
+            is_livecaptions_timing = None
         for entry in self._transcript_rows():
-            pair = self._pair_from_entry(entry)
+            pair = self._pair_from_entry(entry, notes_by_chunk, is_livecaptions_timing)
             if pair:
                 ordered[pair["n"]] = pair
         for ev in self.pairs_snapshot():
@@ -551,7 +709,19 @@ class WebHub:
 
         The open session on the page still ranks above this list.
         Translations stay out. Any database problem yields an empty list.
+        The scan is cached briefly so a refresh does not read every session again.
         """
+        now = time.monotonic()
+        with self._words_lock:
+            cached = self._words_cache
+            if cached is not None and (now - self._words_at) < _WORDS_TTL_S:
+                return list(cached)
+            words = self._load_archive_words()
+            self._words_cache = list(words)
+            self._words_at = time.monotonic()
+            return list(self._words_cache)
+
+    def _load_archive_words(self) -> list[str]:
         try:
             from . import db
             from .enew_predict import lexicon_from_heard
@@ -581,7 +751,7 @@ class WebHub:
         except Exception:
             return []
 
-    def _pair_from_entry(self, entry) -> dict | None:
+    def _pair_from_entry(self, entry, notes_by_chunk=None, caption_check=None) -> dict | None:
         if not entry:
             return None
         try:
@@ -597,19 +767,27 @@ class WebHub:
         timing = entry[4] if len(entry) > 4 else {}
         panel = "main"
         try:
-            from . import db
-
-            if db.is_livecaptions_timing(timing):
+            check = caption_check
+            if check is None:
+                from .db import is_livecaptions_timing as check
+            if check(timing):
                 panel = "lc"
         except Exception:
             panel = "main"
-        return {
+        pair = {
             "type": "pair",
             "panel": panel,
             "n": str(num),
             "heard": str(heard or ""),
             "translated": str(translated or ""),
         }
+        if notes_by_chunk is None:
+            notes = self._notes_for(num)
+        else:
+            notes = notes_by_chunk.get(num) or []
+        if notes:
+            pair["notes"] = notes
+        return pair
 
     def _open_list_command(self, text: str) -> bool:
         """``l`` and ``fav`` list this session on the page, not in the terminal."""
@@ -683,6 +861,210 @@ class WebHub:
         self.push({"type": "notice", "text": notice})
         return True
 
+    def _open_synonym_command(self, text: str) -> bool:
+        """``o`` asks on the page. ``o palavra`` explains without stdin."""
+        match = _SYNONYM_CMD.match(self._bare_command(text))
+        if not match:
+            return False
+        word = (match.group(1) or "").strip()
+        if not word:
+            self.push(
+                {
+                    "type": "ask",
+                    "kind": "synonym",
+                    "text": "Digite a palavra em inglês e pressione Enter.",
+                }
+            )
+            return True
+        if len(word) > _MAX_CMD:
+            self.push({"type": "notice", "text": "A palavra é longa demais."})
+            return True
+        self._start_synonym(word)
+        return True
+
+    def _start_synonym(self, word: str) -> None:
+        def _run() -> None:
+            with self._cmd_lock:
+                lookup = self.synonym_lookup
+                if lookup is None or not hasattr(lookup, "explain"):
+                    self.push({"type": "notice", "text": "Dicionário indisponível."})
+                    return
+                try:
+                    explanation = lookup.explain(word)
+                    adder = getattr(self.pipeline, "add_synonym", None)
+                    if callable(adder):
+                        adder(word, explanation)
+                    self.push(
+                        {
+                            "type": "synonym",
+                            "word": word,
+                            "text": explanation or "",
+                        }
+                    )
+                except Exception as exc:
+                    self.push({"type": "notice", "text": f"Sinônimos: {exc}"})
+
+        threading.Thread(target=_run, name="web-synonym", daemon=True).start()
+
+    def _open_export_command(self, text: str) -> bool:
+        """``c`` asks for a title. ``c Título`` writes the same Markdown as the TUI."""
+        match = _EXPORT_CMD.match(self._bare_command(text))
+        if not match:
+            return False
+        try:
+            rows = list(self.pipeline.get_full_transcript() or [])
+        except Exception as exc:
+            self.push({"type": "notice", "text": f"Exportação: {exc}"})
+            return True
+        if not rows:
+            self.push(
+                {
+                    "type": "notice",
+                    "text": "Nenhuma frase nesta sessão para exportar.",
+                }
+            )
+            return True
+        title = (match.group(1) or "").strip()
+        if not title:
+            self.push(
+                {
+                    "type": "ask",
+                    "kind": "export",
+                    "text": "Digite o título do arquivo e pressione Enter.",
+                }
+            )
+            return True
+        if len(title) > _MAX_CMD:
+            self.push({"type": "notice", "text": "O título é longo demais."})
+            return True
+        self._start_export(title)
+        return True
+
+    def remember_export(self, name: str) -> bool:
+        """Publish one basename this hub just wrote. Other files stay private."""
+        path = export_path(name)
+        if path is None:
+            return False
+        with self._state_lock:
+            self._exports.add(path.name)
+        return True
+
+    def known_export(self, name: str) -> Optional[Path]:
+        path = export_path(name)
+        if path is None:
+            return None
+        with self._state_lock:
+            if path.name not in self._exports:
+                return None
+        return path
+
+    def _push_export(self, phase: str, text: str, name: str = "") -> None:
+        event = {"type": "export", "phase": phase, "text": text}
+        if name:
+            event["name"] = name
+        self.push(event)
+
+    def _start_export(self, title: str) -> None:
+        """Write the transcript at once, then fill the summary in that same file.
+
+        The Groq call does not hold ``_cmd_lock``, so other commands keep
+        running. A second export waits until this one releases ``_export_lock``.
+        """
+        if not self._export_lock.acquire(blocking=False):
+            self._push_export(
+                "busy",
+                "A exportação anterior ainda está em andamento.",
+            )
+            return
+        self._push_export("work", "Lendo as frases e gravando o Markdown…")
+
+        def _run() -> None:
+            try:
+                self._write_export(title)
+            finally:
+                self._export_lock.release()
+
+        threading.Thread(target=_run, name="web-export", daemon=True).start()
+
+    def _write_export(self, title: str) -> None:
+        from livelingo.session_export import (
+            summary_available,
+            summarize_transcript,
+            write_session_markdown,
+        )
+
+        try:
+            rows = list(self.pipeline.get_full_transcript() or [])
+        except Exception as exc:
+            self._push_export("error", f"Exportação: {exc}")
+            return
+        try:
+            filename, _body = write_session_markdown(
+                self.pipeline, title, summary_text="", transcript=rows
+            )
+        except Exception as exc:
+            self._push_export("error", str(exc))
+            return
+        if not self.remember_export(filename):
+            self._push_export("error", "Não foi possível publicar o arquivo.")
+            return
+        if not summary_available():
+            self._push_export("ready", f"Arquivo pronto: {filename}.", filename)
+            return
+        self._push_export(
+            "ready",
+            (
+                f"Transcrição pronta: {filename}. "
+                "O resumo está sendo gerado e entra no mesmo arquivo."
+            ),
+            filename,
+        )
+
+        def _progress(message: str) -> None:
+            pace = str(message or "").strip()
+            marker = "resumo ia:"
+            if pace.lower().startswith(marker):
+                pace = pace[len(marker) :].strip()
+            text = f"Resumo: {pace}" if pace else "Resumo: gerando…"
+            self._push_export("summary", text, filename)
+
+        try:
+            summary = summarize_transcript(self.pipeline, rows, on_progress=_progress)
+        except Exception as exc:
+            self._push_export(
+                "ready",
+                f"Transcrição pronta: {filename}. O resumo não foi gerado ({exc}).",
+                filename,
+            )
+            return
+        if not (summary or "").strip():
+            self._push_export(
+                "ready",
+                f"Transcrição pronta: {filename}. O resumo não foi gerado.",
+                filename,
+            )
+            return
+        try:
+            write_session_markdown(
+                self.pipeline,
+                title,
+                summary_text=summary,
+                transcript=rows,
+            )
+        except Exception as exc:
+            self._push_export(
+                "ready",
+                f"Transcrição pronta: {filename}. O resumo não entrou no arquivo ({exc}).",
+                filename,
+            )
+            return
+        self.remember_export(filename)
+        self._push_export(
+            "ready",
+            f"Resumo incluído em {filename}. O link baixa a versão completa.",
+            filename,
+        )
+
     def _open_scroll_command(self, text: str) -> bool:
         """``gg`` / ``gt`` go to the top. ``GG`` / ``gf`` go to the bottom."""
         probe = text.strip()
@@ -740,6 +1122,98 @@ class WebHub:
                 elif ok:
                     self.push({"type": "notice", "text": f"Frase {num} marcada."})
                 self.push({"type": "favorites", "nums": self.favorite_numbers()})
+
+        threading.Thread(target=_run, name="web-cmd", daemon=True).start()
+
+    def submit_comment(self, n, text: str) -> None:
+        """Attach one note to a chunk (same as ``coN texto``). Coach must not call this."""
+        raw = (text or "").strip()
+        if not raw:
+            self.push({"type": "notice", "text": "Comentário cancelado."})
+            return
+        if len(raw) > _MAX_EDIT:
+            raw = raw[:_MAX_EDIT]
+        try:
+            num = int(n)
+        except (TypeError, ValueError):
+            self.push({"type": "notice", "text": "Escolha a frase pelo número."})
+            return
+        if num < 1:
+            self.push({"type": "notice", "text": "Escolha a frase pelo número."})
+            return
+
+        def _run() -> None:
+            with self._cmd_lock:
+                if self._chunk_row(num) is None:
+                    try:
+                        heard = self.pipeline.get_heard_by_chunk(num)
+                    except Exception as exc:
+                        self.push({"type": "notice", "text": f"Comentário: {exc}"})
+                        return
+                    if not heard:
+                        self.push(
+                            {
+                                "type": "notice",
+                                "text": f"Frase {num} não está no histórico.",
+                            }
+                        )
+                        return
+                try:
+                    saved = self.pipeline.add_comment(num, raw)
+                except Exception as exc:
+                    self.push({"type": "notice", "text": f"Comentário: {exc}"})
+                    return
+                cid = None
+                if isinstance(saved, tuple) and saved:
+                    cid = saved[0]
+                if not cid:
+                    self.push({"type": "notice", "text": "Nenhum comentário gravado."})
+                    return
+                self.push(
+                    {
+                        "type": "notice",
+                        "text": f"Comentário #{cid} salvo na frase {num}.",
+                    }
+                )
+                self.push(
+                    {
+                        "type": "note",
+                        "n": str(num),
+                        "id": int(cid),
+                        "text": raw,
+                    }
+                )
+
+        threading.Thread(target=_run, name="web-cmd", daemon=True).start()
+
+    def submit_comment_delete(self, comment_id: int) -> None:
+        """Drop one note by its ``#id`` (same as ``codN``)."""
+        try:
+            cid = int(comment_id)
+        except (TypeError, ValueError):
+            self.push({"type": "notice", "text": "Escolha o comentário pelo número."})
+            return
+        if cid < 1:
+            self.push({"type": "notice", "text": "Escolha o comentário pelo número."})
+            return
+
+        def _run() -> None:
+            with self._cmd_lock:
+                try:
+                    ok = bool(self.pipeline.delete_comment(cid))
+                except Exception as exc:
+                    self.push({"type": "notice", "text": f"Comentário: {exc}"})
+                    return
+                if not ok:
+                    self.push(
+                        {
+                            "type": "notice",
+                            "text": f"Comentário #{cid} não encontrado.",
+                        }
+                    )
+                    return
+                self.push({"type": "notice", "text": f"Comentário #{cid} apagado."})
+                self.push({"type": "note-del", "id": cid})
 
         threading.Thread(target=_run, name="web-cmd", daemon=True).start()
 
@@ -945,10 +1419,16 @@ def build_app(hub: WebHub):
                         "type": "history",
                         "pairs": hub.session_pairs(),
                         "favorites": hub.favorite_numbers(),
-                        "words": hub.archive_words(),
                     }
                 )
             hub.add_client(ws, role)
+            if role != "coach":
+                # Index every saved session off the event loop. The live pump
+                # is the only writer after the socket joins, so this list cannot
+                # interleave with a phrase frame.
+                words = await asyncio.to_thread(hub.archive_words)
+                if not ws.closed:
+                    hub.push({"type": "words", "words": words})
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
                     continue
@@ -961,10 +1441,19 @@ def build_app(hub: WebHub):
                 if isinstance(data, dict):
                     if "edit" in data:
                         hub.submit_edit(data.get("edit"), str(data.get("text") or ""))
+                    elif "comment" in data:
+                        hub.submit_comment(
+                            data.get("comment"), str(data.get("text") or "")
+                        )
                     elif "fav" in data:
                         hub.toggle_favorite(data.get("fav"))
                     else:
                         hub.submit(str(data.get("cmd") or ""))
+        except asyncio.CancelledError:
+            # Ctrl+C cancels this socket while it waits for the next frame.
+            # Clear the cancel so aiohttp can finish the request instead of
+            # logging the cancel as an unhandled exception.
+            _clear_cancellation()
         finally:
             hub.remove_client(ws)
         return ws
@@ -975,9 +1464,26 @@ def build_app(hub: WebHub):
     async def ws_coach(request):
         return await _socket(request, "coach")
 
+    async def export_md(request):
+        bad = _guard(request)
+        if bad:
+            return bad
+        path = hub.known_export(request.match_info.get("name") or "")
+        if path is None:
+            return web.Response(status=404, text="Não encontrado")
+        return web.FileResponse(
+            path,
+            headers={
+                "Content-Disposition": f'attachment; filename="{path.name}"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     app = web.Application()
     app.router.add_get("/s/{token}/", meeting)
     app.router.add_get("/s/{token}/coach", coach)
+    app.router.add_get("/s/{token}/export/{name}", export_md)
     app.router.add_get("/s/{token}/ws", ws_meeting)
     app.router.add_get("/s/{token}/ws/coach", ws_coach)
     return app
@@ -1021,7 +1527,90 @@ async def _watch_pipeline(hub: WebHub, stop: asyncio.Event) -> None:
         await asyncio.sleep(0.2)
 
 
-async def _release_server(runner: Any, *tasks: asyncio.Task | None) -> None:
+def _clear_cancellation() -> None:
+    """Drop a pending task cancel so a later await can finish shutdown."""
+    current = asyncio.current_task()
+    uncancel = getattr(current, "uncancel", None)
+    if not callable(uncancel):
+        return
+    for _ in range(8):
+        try:
+            if uncancel() == 0:
+                return
+        except Exception:
+            return
+
+
+def _bind_ctrl_c(
+    loop: asyncio.AbstractEventLoop,
+    stop: asyncio.Event,
+    on_hit: Callable[[], None] | None = None,
+) -> Callable[[], None]:
+    """Turn Ctrl+C into ``stop`` without raising inside the event loop.
+
+    ``asyncio.run`` treats a second SIGINT as ``KeyboardInterrupt`` from inside
+    the selector. On Windows that interrupt is raised in the middle of the
+    socket read, and aiohttp then logs the page socket's ``CancelledError``.
+    """
+
+    def _mark() -> None:
+        if on_hit is not None:
+            on_hit()
+        if not stop.is_set():
+            stop.set()
+
+    def _noop() -> None:
+        return
+
+    # signal.signal and add_signal_handler only work on the main thread.
+    # A server started from a worker (tests, a second UI) still shuts down
+    # when the pipeline stops; it just cannot own Ctrl+C.
+    if threading.current_thread() is not threading.main_thread():
+        return _noop
+
+    try:
+        loop.add_signal_handler(signal.SIGINT, _mark)
+    except (NotImplementedError, RuntimeError, ValueError):
+        previous = signal.getsignal(signal.SIGINT)
+
+        def _from_os(*_args: object) -> None:
+            loop.call_soon_threadsafe(_mark)
+
+        try:
+            signal.signal(signal.SIGINT, _from_os)
+        except (ValueError, OSError):
+            return _noop
+
+        def _restore_os() -> None:
+            signal.signal(signal.SIGINT, previous)
+
+        return _restore_os
+
+    def _restore_loop() -> None:
+        try:
+            loop.remove_signal_handler(signal.SIGINT)
+        except Exception:
+            return
+
+    return _restore_loop
+
+
+async def _close_page_sockets(hub: WebHub) -> None:
+    """Close open page sockets so shutdown does not cancel a blocked read."""
+    with hub._clients_lock:
+        sockets = [ws for ws, _role in hub._clients]
+    for ws in sockets:
+        if getattr(ws, "closed", True):
+            continue
+        try:
+            await asyncio.wait_for(ws.close(code=1001), timeout=0.4)
+        except (asyncio.CancelledError, Exception):
+            _clear_cancellation()
+
+
+async def _release_server(
+    runner: Any, *tasks: asyncio.Task | None, hub: WebHub | None = None
+) -> None:
     """Close the site after Ctrl+C.
 
     On Python 3.11+ the first SIGINT only cancels the main task. ``cancelling()``
@@ -1029,15 +1618,9 @@ async def _release_server(runner: Any, *tasks: asyncio.Task | None) -> None:
     ``CancelledError`` from ``cleanup()``. That is what ``asyncio.run`` turns
     into the ``KeyboardInterrupt`` traceback.
     """
-    current = asyncio.current_task()
-    uncancel = getattr(current, "uncancel", None)
-    if callable(uncancel):
-        for _ in range(8):
-            try:
-                if uncancel() == 0:
-                    break
-            except Exception:
-                break
+    _clear_cancellation()
+    if hub is not None:
+        await _close_page_sockets(hub)
     for task in tasks:
         if task is not None:
             task.cancel()
@@ -1243,6 +1826,15 @@ def serve_web_ui(
         pump: asyncio.Task | None = None
         watch: asyncio.Task | None = None
         interrupted = False
+        stop = asyncio.Event()
+
+        def _note_ctrl_c() -> None:
+            nonlocal interrupted
+            interrupted = True
+
+        restore_ctrl_c = _bind_ctrl_c(
+            asyncio.get_running_loop(), stop, _note_ctrl_c
+        )
         try:
             await runner.setup()
             site = web.TCPSite(runner, host, int(port))
@@ -1267,7 +1859,6 @@ def serve_web_ui(
                     webbrowser.open(url)
                 except Exception:
                     pass
-            stop = asyncio.Event()
             pump = asyncio.create_task(_pump(hub, stop))
             watch = asyncio.create_task(_watch_pipeline(hub, stop))
             await stop.wait()
@@ -1282,7 +1873,10 @@ def serve_web_ui(
                 "Para outra porta, defina WEB_UI_PORT no .env."
             )
         finally:
-            await _release_server(runner, pump, watch)
+            try:
+                await _release_server(runner, pump, watch, hub=hub)
+            finally:
+                restore_ctrl_c()
         return interrupted
 
     CURRENT = hub

@@ -31,6 +31,12 @@ from livelingo.stt_filter import (
         "legenda por amara.org",
         "tchau",
         "boa noite",
+        "E aí",
+        "E aí.",
+        "Eai",
+        "Legenda Adriana Zanotto",
+        "Legendas: Adriana Zanotto",
+        "Legend: Ada Jones",
     ],
 )
 def test_is_hallucination_true(text):
@@ -43,6 +49,9 @@ def test_is_hallucination_true(text):
         "Hello everyone, welcome to the meeting",
         "We need to discuss the quarterly results",
         "Por favor confirme o horário da call",
+        "E aí, vai encarar?",
+        "Legenda do filme",
+        "A legenda ficou boa",
     ],
 )
 def test_is_hallucination_false_real_speech(text):
@@ -58,6 +67,16 @@ def test_strip_hallucinations_removes_credit_tail():
 
 def test_strip_hallucinations_pure_credit_becomes_empty():
     assert strip_hallucinations("Thanks for watching") == ""
+    assert strip_hallucinations("Legenda Adriana Zanotto") == ""
+    assert strip_hallucinations("E aí") == ""
+
+
+def test_strip_hallucinations_peels_name_credit_tail():
+    text = "Vamos revisar o desenho. Legenda Adriana Zanotto"
+    out = strip_hallucinations(text)
+    assert "revisar" in out.lower()
+    assert "zanotto" not in out.lower()
+    assert "legenda" not in out.lower()
 
 
 def test_strip_does_not_eat_mid_sentence_traduzido():
@@ -98,6 +117,44 @@ def test_audio_rms_empty_and_signal():
 def test_should_discard_hallucination_phrase():
     audio = np.ones(1600, dtype=np.float32) * 0.2
     assert should_discard_transcript(audio, "goodbye") is True
+    assert should_discard_transcript(audio, "E aí") is True
+    assert should_discard_transcript(audio, "Legenda Adriana Zanotto") is True
+    assert should_discard_transcript(audio, "E aí, vai encarar?") is False
+
+
+def test_text_from_segments_drops_silence_and_keeps_confident():
+    from livelingo.stt_filter import text_from_segments
+
+    cfg = SimpleNamespace(STT_HALLUCINATION_FILTER=True)
+    silent = {
+        "text": " E aí",
+        "no_speech_prob": 0.92,
+        "avg_logprob": -1.35,
+        "compression_ratio": 1.1,
+    }
+    speech = {
+        "text": " Vamos revisar o desenho",
+        "no_speech_prob": 0.04,
+        "avg_logprob": -0.2,
+        "compression_ratio": 1.4,
+    }
+    assert text_from_segments([silent], cfg) == ""
+    assert text_from_segments([silent, speech], cfg) == "Vamos revisar o desenho"
+    # High no-speech but a strong logprob is real speech. Whisper keeps it.
+    confident = {
+        "text": " oi",
+        "no_speech_prob": 0.8,
+        "avg_logprob": -0.15,
+        "compression_ratio": 1.2,
+    }
+    assert text_from_segments([confident], cfg) == "oi"
+    looping = {
+        "text": " e aí e aí e aí",
+        "no_speech_prob": 0.2,
+        "avg_logprob": -0.3,
+        "compression_ratio": 3.1,
+    }
+    assert text_from_segments([looping], cfg) == ""
 
 
 def test_should_discard_low_energy_short_text():
