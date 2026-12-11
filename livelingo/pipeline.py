@@ -646,12 +646,10 @@ class Pipeline:
         except Exception:
             in_speech = False
         if not in_speech:
-            # A second press before any speech used to turn the mic off.
-            # On the page that reads as Escuta failing. Stay armed.
-            return (
-                True,
-                "Escuta ligada. Fale agora. Escuta de novo, depois de falar, traduz.",
-            )
+            # The capture thread opens the utterance on the first block.
+            # Until that block arrives there is nothing to translate.
+            self._ptt_disarm(note="Escuta OFF.")
+            return False, "Escuta OFF."
         try:
             ok = bool(rec.force_end_utterance())
         except Exception as exc:
@@ -699,11 +697,12 @@ class Pipeline:
             self._ptt_armed = False
             return False, f"Não abriu escuta: {exc}"
         try:
-            ui.pipeline_stage("mic", source="voz")
+            ui.listen_ready("F6 escuta ON — fale; F6 de novo = traduzir", force=True)
         except Exception:
             pass
+        # listen_ready paints the strip idle. Ouvindo stays on while armed.
         try:
-            ui.listen_ready("F6 escuta ON — fale; F6 de novo = traduzir", force=True)
+            ui.pipeline_stage("mic", source="voz")
         except Exception:
             pass
         return (
@@ -711,7 +710,9 @@ class Pipeline:
             "Escuta atenta ON — fale agora. F6 de novo encerra e traduz.",
         )
 
-    def _ptt_disarm(self, note: str = "escuta OFF — F6 para ouvir") -> None:
+    def _ptt_disarm(
+        self, note: str = "escuta OFF — F6 para ouvir", *, keep_stage: bool = False
+    ) -> None:
         """Close mic after flush / idle cancel; default post-chunk state."""
         self._ptt_armed = False
         rec = getattr(self, "recorder", None)
@@ -734,6 +735,10 @@ class Pipeline:
             ui.set_tts_playing(False)
         except Exception:
             pass
+        if keep_stage:
+            # The chunk is already queued. Leave Transcrevendo / Traduzindo
+            # alone; painting idle here used to hide those stages.
+            return
         try:
             ui.listen_ready(note, force=True)
         except Exception:
@@ -747,7 +752,10 @@ class Pipeline:
         """VAD finished a manual flush emit — close PTT listen."""
         if not self.is_listen_ptt_enabled():
             return
-        self._ptt_disarm(note="falou → STT; escuta OFF — F6 para ouvir de novo")
+        self._ptt_disarm(
+            note="falou → STT; escuta OFF — F6 para ouvir de novo",
+            keep_stage=True,
+        )
 
     def ptt_idle_boot(self) -> None:
         """Start session with mic OFF (PTT). Call from TUI/classic boot."""

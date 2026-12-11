@@ -72,11 +72,15 @@ class GroqTranscriber:
             prompt = self.prompt
         self.language = language
 
+        # verbose_json carries no_speech_prob / avg_logprob / compression_ratio
+        # so silence credits ("Legenda <Nome>", bare "E aí") can be dropped.
+        # Segment timestamps add no extra Groq latency; word timestamps do.
         form = {
             "model": self.model,
             "language": language,
             "temperature": "0",
-            "response_format": "json",
+            "response_format": "verbose_json",
+            "timestamp_granularities[]": "segment",
         }
         if prompt:
             form["prompt"] = prompt
@@ -92,6 +96,21 @@ class GroqTranscriber:
             )
         except requests.RequestException as exc:
             raise GroqSTTError(f"network error contacting Groq: {exc}") from exc
+
+        # Older or partial deployments reject verbose_json. One plain retry.
+        if resp.status_code == 400:
+            form["response_format"] = "json"
+            form.pop("timestamp_granularities[]", None)
+            try:
+                resp = self.session.post(
+                    GROQ_STT_URL,
+                    headers=headers,
+                    files=files,
+                    data=form,
+                    timeout=self.timeout,
+                )
+            except requests.RequestException as exc:
+                raise GroqSTTError(f"network error contacting Groq: {exc}") from exc
 
         # Turn common HTTP errors into clear, actionable messages.
         if resp.status_code == 401:
@@ -114,5 +133,13 @@ class GroqTranscriber:
             text = data["text"]
         except (ValueError, KeyError) as exc:
             raise GroqSTTError(f"unexpected Groq response: {exc}") from exc
+
+        segments = data.get("segments") if isinstance(data, dict) else None
+        if isinstance(segments, list):
+            from .stt_filter import text_from_segments
+
+            if not segments:
+                return ""
+            return text_from_segments(segments, self.cfg)
 
         return (text or "").strip()

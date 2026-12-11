@@ -48,6 +48,12 @@ _HALLUCINATION_PATTERNS = (
     r"^the\s+end\.?$",
     r"^so\s+long\.?$",
     r"^farewell\.?$",
+    # Bare PT greeting. Whole chunk only — "E aí, vai encarar?" stays.
+    # whisper-large-v3-turbo emits this on room noise / silence.
+    r"^e\s*ai[.!?…]*$",
+    r"^eai[.!?…]*$",
+    r"^legenda(?:s)?\s+pela\s+comunidade\b",
+    r"^transcricao\s+e\s+legenda(?:s)?\b",
     r"^boa\s+noite\.?$",
     r"^bom\s+dia\.?$",
     r"^boa\s+tarde\.?$",
@@ -95,10 +101,138 @@ _TAIL_STRIP_PATTERNS = (
     rf"[\s.,;:!?…\-–—]+bonne\s+nuit{_END}",
 )
 
+# "Legenda Adriana Zanotto" / "Legend: Ada Jones" — a name credit with no
+# function word. "legenda do filme" and "a legenda ficou boa" stay.
+_CREDIT_PREFIX = r"(?:legenda(?:s)?|legend(?:s)?|subtitle(?:s)?)"
+_CREDIT_STOPWORDS = frozenset(
+    {
+        "a",
+        "o",
+        "os",
+        "as",
+        "um",
+        "uma",
+        "uns",
+        "umas",
+        "de",
+        "do",
+        "da",
+        "dos",
+        "das",
+        "em",
+        "no",
+        "na",
+        "nos",
+        "nas",
+        "por",
+        "para",
+        "pra",
+        "pro",
+        "que",
+        "e",
+        "ou",
+        "com",
+        "sem",
+        "se",
+        "nao",
+        "sim",
+        "bem",
+        "mal",
+        "muito",
+        "pouco",
+        "mais",
+        "menos",
+        "ficou",
+        "fica",
+        "esta",
+        "esse",
+        "essa",
+        "isso",
+        "foi",
+        "era",
+        "ser",
+        "sao",
+        "vai",
+        "vou",
+        "tem",
+        "ter",
+        "sobre",
+        "como",
+        "quando",
+        "onde",
+        "porque",
+        "qual",
+        "pela",
+        "pelo",
+        "pelos",
+        "pelas",
+        "automatica",
+        "automatico",
+        "automaticas",
+        "automaticos",
+        "youtube",
+        "video",
+        "filme",
+        "jogo",
+        "canal",
+        "windows",
+        "teams",
+        "zoom",
+        "live",
+        "errada",
+        "errado",
+        "certa",
+        "certo",
+        "boa",
+        "bom",
+        "ruim",
+        "the",
+        "of",
+        "and",
+        "to",
+        "for",
+        "from",
+        "with",
+        "on",
+        "in",
+        "at",
+        "by",
+        "as",
+        "if",
+        "or",
+        "not",
+        "this",
+        "that",
+        "it",
+        "are",
+        "is",
+        "was",
+        "were",
+        "be",
+    }
+)
+
 
 def _normalize(text):
     text = unicodedata.normalize("NFKD", (text or "").strip().lower())
     return "".join(ch for ch in text if not unicodedata.combining(ch))
+
+
+def _is_subtitle_name_credit(normalized):
+    """True when the whole line is "Legenda/Legend/Subtitle" plus a bare name."""
+    match = re.match(
+        rf"^{_CREDIT_PREFIX}(?:\s*[:.\-])?\s+(.+?)\s*$",
+        normalized or "",
+    )
+    if not match:
+        return False
+    rest = match.group(1).strip().strip(".,;:!?…")
+    tokens = rest.split()
+    if not 1 <= len(tokens) <= 4:
+        return False
+    if any(tok in _CREDIT_STOPWORDS for tok in tokens):
+        return False
+    return all(re.fullmatch(r"[a-z]{2,}", tok) for tok in tokens)
 
 
 def is_hallucination(text):
@@ -109,7 +243,7 @@ def is_hallucination(text):
     for pattern in _HALLUCINATION_PATTERNS:
         if re.search(pattern, normalized, re.IGNORECASE):
             return True
-    return False
+    return _is_subtitle_name_credit(normalized)
 
 
 def strip_hallucinations(text):
@@ -140,6 +274,17 @@ def strip_hallucinations(text):
             cleaned = prefix
             changed = True
             break
+        else:
+            tail = re.search(
+                rf"[\s.,;:!?…\-–—]+({_CREDIT_PREFIX}\b.+)$",
+                cleaned,
+                flags=re.IGNORECASE | re.UNICODE,
+            )
+            if tail:
+                prefix = cleaned[: tail.start()].strip().rstrip(".,;:!?… ")
+                if prefix and _is_subtitle_name_credit(_normalize(tail.group(1))):
+                    cleaned = prefix
+                    changed = True
 
     if is_hallucination(cleaned):
         return ""
@@ -157,6 +302,68 @@ def clean_transcript(text, config=None):
     original = (text or "").strip()
     cleaned = strip_hallucinations(original)
     return cleaned, cleaned != original
+
+
+def segment_skip_reason(no_speech_prob, avg_logprob, compression_ratio, config=None):
+    """Why a Whisper segment should be dropped, or None to keep it.
+
+    Same rule as upstream Whisper: a high compression ratio is a loop, and a
+    high no-speech probability drops the segment unless the text logprob is
+    still strong. Missing fields keep the segment.
+    """
+    if config is not None and not getattr(config, "STT_HALLUCINATION_FILTER", True):
+        return None
+
+    def _float(value):
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    compression = _float(compression_ratio)
+    no_speech = _float(no_speech_prob)
+    logprob = _float(avg_logprob)
+    compression_max = (
+        float(getattr(config, "STT_COMPRESSION_RATIO_MAX", 2.4) or 2.4)
+        if config
+        else 2.4
+    )
+    no_speech_min = (
+        float(getattr(config, "STT_NO_SPEECH_PROB", 0.6) or 0.6) if config else 0.6
+    )
+    logprob_floor = (
+        float(getattr(config, "STT_LOGPROB_THRESHOLD", -1.0) or -1.0)
+        if config
+        else -1.0
+    )
+    if compression is not None and compression > compression_max:
+        return "compression_ratio"
+    if no_speech is not None and no_speech > no_speech_min:
+        if logprob is None or logprob < logprob_floor:
+            return "no_speech"
+    return None
+
+
+def text_from_segments(segments, config=None):
+    """Join segment texts, skipping silence and low-confidence ones."""
+    parts = []
+    for seg in segments or []:
+        if isinstance(seg, dict):
+            text = seg.get("text") or ""
+            no_speech = seg.get("no_speech_prob")
+            logprob = seg.get("avg_logprob")
+            compression = seg.get("compression_ratio")
+        else:
+            text = getattr(seg, "text", "") or ""
+            no_speech = getattr(seg, "no_speech_prob", None)
+            logprob = getattr(seg, "avg_logprob", None)
+            compression = getattr(seg, "compression_ratio", None)
+        if segment_skip_reason(no_speech, logprob, compression, config):
+            continue
+        parts.append(text)
+    return "".join(parts).strip()
 
 
 def audio_rms(audio):

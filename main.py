@@ -8,6 +8,7 @@ Entry point for the real-time FR -> EN voice translator.
     python main.py <session_id>          # resume session, skip picker
     livelingo <session_id>               # same via wrapper
     livelingo --session <session_id>
+    livelingo --last                     # reopen the session last used
     livelingo --list-sessions            # list all sessions (same format as menu [2])
     livelingo --verbose                  # detailed debug logs
 
@@ -629,7 +630,7 @@ def _print_f1_help(pipeline=None):
         "Pressione [s] para ouvir ao vivo, ou [r]/[rN] para um chunk.",
         indent=m,
     )
-    ui_mode = (getattr(cfg, "UI_MODE", "tui") or "tui").lower()
+    ui_mode = _resolved_ui_mode()
     if ui_mode == "tui":
         ui.info("UI_MODE=tui — log rolável · escuta fixa embaixo.", indent=m)
     else:
@@ -1274,10 +1275,6 @@ def _unpack_transcript_entry(entry):
     return chunk_num, heard or "", translated or "", created_at or "", timing
 
 
-def _entry_heard(entry):
-    return _unpack_transcript_entry(entry)[1]
-
-
 def _is_livecaptions_entry(timing) -> bool:
     """True when chunk came from Windows LiveCaptions (inbound strip)."""
     return db.is_livecaptions_timing(timing)
@@ -1499,53 +1496,6 @@ def _wrap_labeled_body(label_plain: str, body: str, width: int) -> list[str]:
     if cur:
         lines.append(cur)
     return lines or [""]
-
-
-# Stopwords ignored by export word counter (as requested).
-_WORD_COUNT_STOP = frozenset({"e", "a", "ou", "para", "ao", "à"})
-_VOWELS_PT = set("aeiouáéíóúâêôãõàäëïöüýy")
-
-
-def _pt_syllable_count(word):
-    """
-    Approximate Portuguese syllable count via vowel-group runs.
-    Good enough for filtering mono vs multi-syllable words.
-    """
-    w = unicodedata.normalize("NFC", (word or "").lower())
-    w = re.sub(r"[^a-zàáâãäèéêëìíîïòóôõöùúûüçýÿ]", "", w)
-    if not w:
-        return 0
-    count = 0
-    prev_vowel = False
-    for ch in w:
-        is_v = ch in _VOWELS_PT
-        if is_v and not prev_vowel:
-            count += 1
-        prev_vowel = is_v
-    return count if count > 0 else 1
-
-
-def _count_content_words(texts):
-    """
-    Count words with more than one syllable, excluding short stopwords
-    (e, a, ou, para, ao, à, …).
-    """
-    total = 0
-    for text in texts:
-        for raw in re.findall(r"[A-Za-zÀ-ÿ]+(?:'[A-Za-zÀ-ÿ]+)?", text or ""):
-            # Strip trailing/leading punctuation already handled by regex.
-            key = unicodedata.normalize("NFC", raw.lower())
-            # Compare stopwords with and without combining marks for "à".
-            key_plain = "".join(
-                c
-                for c in unicodedata.normalize("NFD", key)
-                if not unicodedata.combining(c)
-            )
-            if key in _WORD_COUNT_STOP or key_plain in _WORD_COUNT_STOP:
-                continue
-            if _pt_syllable_count(key) > 1:
-                total += 1
-    return total
 
 
 def _input_loop(pipeline, synonym_lookup, indicator=None):
@@ -2790,159 +2740,21 @@ def _dispatch_command(pipeline, synonym_lookup, raw_cmd, cmd, indicator=None):
         if not title:
             ui.info("Share operation canceled.")
             return
-        # Remove accents and normalize to form slug
-        normalized = (
-            unicodedata.normalize("NFKD", title)
-            .encode("ascii", "ignore")
-            .decode("ascii")
-        )
-        slug = re.sub(r"[^\w\s-]", "", normalized.lower())
-        slug = re.sub(r"[-\s]+", "-", slug).strip("-_")
-
-        date_str = datetime.date.today().strftime("%Y-%m-%d")
-        filename = f"{date_str}_{slug}.md"
-
-        # Map language codes to Portuguese names
-        lang_map = {
-            "fr": "Francês",
-            "en": "Inglês",
-            "pt": "Português",
-            "es": "Espanhol",
-            "de": "Alemão",
-            "it": "Italiano",
-        }
-        src_lang = lang_map.get(cfg.SOURCE_LANG.lower(), cfg.SOURCE_LANG.upper())
-        tgt_lang = lang_map.get(cfg.TARGET_LANG.lower(), cfg.TARGET_LANG.upper())
-
-        # Generate AI summary if GROQ_API_KEY is available
-        summary_text = ""
-        if cfg.GROQ_API_KEY:
-            ui.info("Analyzing transcription and generating AI executive summary...")
-
-            # Decouple summary generator from active translation engine:
-            # Use existing translator if it's an LLMTranslator, otherwise spin up a temp one
-            from livelingo.llm import LLMTranslator
-
-            summary_generator = pipeline.translator
-            if not hasattr(summary_generator, "generate_meeting_summary"):
-                summary_generator = LLMTranslator(cfg)
-
-            # Concatenate all original heard lines for analysis
-            transcript_full = "\n".join(f"- {_entry_heard(e)}" for e in full_trans)
-            try:
-                summary_text = summary_generator.generate_meeting_summary(
-                    transcript_full
-                )
-            except Exception as exc:
-                ui.error(f"Could not generate AI summary: {exc}")
-        else:
-            ui.warn(
-                "Note: AI summary disabled (requires GROQ_API_KEY to be set in .env)."
-            )
-
-        synonyms = pipeline.get_synonyms()
-
         try:
-            with open(filename, "w", encoding="utf-8") as f:
-                f.write(f"# {title}\n\n")
+            from livelingo.session_export import export_session_markdown
 
-                if summary_text:
-                    f.write(f"{summary_text}\n\n")
-                    f.write("---\n\n")  # horizontal rule before content
-
-                f.write("## 💬 Transcrição Detalhada\n\n")
-                f.write(
-                    "> **LC** = LiveCaptions (entrada · faixa superior) · "
-                    "**VOZ** = LiveLingo mic + áudio TTS\n\n"
-                )
-
-                # Chronological with channel tags (easy to split on export)
-                for entry in full_trans:
-                    chunk_num, heard, translated, _created_at, timing = (
-                        _unpack_transcript_entry(entry)
-                    )
-                    is_lc = _is_livecaptions_entry(timing)
-                    s_lab, t_lab = _entry_lang_pair(timing, is_lc=is_lc)
-                    if is_lc:
-                        f.write(
-                            f"### [LC {chunk_num}] LiveCaptions "
-                            f"({s_lab}→{t_lab}) · entrada\n\n"
-                        )
-                        f.write(f"**Caption ({s_lab}):** {heard}\n\n")
-                        f.write(f"**Translated ({t_lab}):** {translated}\n\n")
-                    else:
-                        f.write(
-                            f"### [Chunk {chunk_num}] LiveLingo VOZ "
-                            f"({s_lab}→{t_lab}) · mic+áudio\n\n"
-                        )
-                        f.write(f"**{t_lab}:** {translated}\n\n")
-                        f.write(f"**{s_lab}:** {heard}\n\n")
-                        # Audio path if present
-                        try:
-                            amap = pipeline.get_audio_path_map()
-                            ap = amap.get(chunk_num, "")
-                            if ap:
-                                f.write(f"**Áudio:** `{ap}`\n\n")
-                        except Exception:
-                            pass
-
-                # Optional grouped appendices for clean split exports
-                lc_entries = [
-                    e
-                    for e in full_trans
-                    if _is_livecaptions_entry(_unpack_transcript_entry(e)[4])
-                ]
-                voz_entries = [
-                    e
-                    for e in full_trans
-                    if not _is_livecaptions_entry(_unpack_transcript_entry(e)[4])
-                ]
-                if lc_entries:
-                    f.write("---\n\n## 📥 Anexo — só LiveCaptions (entrada)\n\n")
-                    for entry in lc_entries:
-                        n, heard, tr, _, timing = _unpack_transcript_entry(entry)
-                        s_lab, t_lab = _entry_lang_pair(timing, is_lc=True)
-                        f.write(f"- **[LC {n}]** ({s_lab}) {heard}\n")
-                        f.write(f"  - ({t_lab}) {tr}\n")
-                    f.write("\n")
-                if voz_entries:
-                    f.write("---\n\n## 🎙️ Anexo — só LiveLingo VOZ (mic+áudio)\n\n")
-                    for entry in voz_entries:
-                        n, heard, tr, _, timing = _unpack_transcript_entry(entry)
-                        s_lab, t_lab = _entry_lang_pair(timing, is_lc=False)
-                        f.write(f"- **[Chunk {n}]** ({s_lab}) {heard}\n")
-                        f.write(f"  - ({t_lab}) {tr}\n")
-                    f.write("\n")
-
-                # Export synonym vocab searches chronologically
-                if synonyms:
-                    f.write("## 📚 Vocabulário e Sinônimos Consultados\n\n")
-                    for word, explanation in synonyms:
-                        f.write(f"### {word.upper()}\n")
-                        f.write(f"{explanation}\n\n")
-
-                word_count = _count_content_words(_entry_heard(e) for e in full_trans)
-                n_lc = len(lc_entries)
-                n_voz = len(voz_entries)
-                f.write("---\n")
-                f.write(f"**Total de frases:** {len(full_trans)}\n")
-                f.write(f"**LiveCaptions (entrada):** {n_lc}\n")
-                f.write(f"**LiveLingo VOZ (mic+áudio):** {n_voz}\n")
-                f.write(f"**Total de sinônimos consultados:** {len(synonyms)}\n")
-                f.write(
-                    f"**Total de palavras** (fonte; >1 sílaba; "
-                    f"sem e/a/ou/para/ao/à): {word_count}\n"
-                )
-            ui.success(
-                f"Export .md gerado: '{filename}'",
-                panel="app",
-            )
-            ui.dim(
-                f"arquivo: {filename}  (sessão exportada)",
-                panel="app",
-            )
+            filename, _body = export_session_markdown(pipeline, title)
         except Exception as exc:
             ui.error(f"Error saving share file: {exc}", panel="app")
+            return
+        ui.success(
+            f"Export .md gerado: '{filename}'",
+            panel="app",
+        )
+        ui.dim(
+            f"arquivo: {filename}  (sessão exportada)",
+            panel="app",
+        )
     elif cmd == "l":
         full_trans = pipeline.get_full_transcript()
         coach_rows = []
@@ -4453,7 +4265,7 @@ def _parse_cli_session_arg(argv=None):
       livelingo --session=<session_id>
       python main.py <session_id>
 
-    Ignores known flags (--verbose, -h, --help, --list-sessions, …).
+    Ignores known flags (--verbose, -h, --help, --list-sessions, --last, …).
     Returns str or None.
     """
     if argv is None:
@@ -4485,6 +4297,7 @@ def _parse_cli_session_arg(argv=None):
         "--tui",
         "--web",
         "--list-sessions",
+        "--last",
     }
     i = 0
     while i < len(args):
@@ -4540,14 +4353,59 @@ def _cli_wants_list_sessions(argv=None):
     return "--list-sessions" in _cli_args(argv)
 
 
+def _cli_wants_last(argv=None):
+    """True if --last is present on the command line."""
+    return "--last" in _cli_args(argv)
+
+
+def _cli_resume_target(argv=None):
+    """
+    Session id to open before the picker, or None to show the menu.
+
+    An explicit id (positional or --session) wins over --last.
+    --last resolves the session opened most recently. An empty database
+    returns None so the menu can run.
+    """
+    ref = _parse_cli_session_arg(argv)
+    if ref:
+        return ref
+    if not _cli_wants_last(argv):
+        return None
+    db.init_db()
+    row = db.latest_used_session()
+    return row[0] if row else None
+
+
 def _cli_wants_verbose(argv=None):
     """True if --verbose or -v is present on the command line."""
     return bool({"--verbose", "-v"} & set(_cli_args(argv)))
 
 
 def _cli_wants_web(argv=None):
-    """True if --web is present (local page instead of the TUI)."""
-    return "--web" in set(_cli_args(argv))
+    """True when the resolved UI is the local page."""
+    return _resolved_ui_mode(argv) == "web"
+
+
+def _cli_ui_flag(argv=None) -> str | None:
+    """Last explicit ``--web`` or ``--tui`` on the command line."""
+    chosen = None
+    for arg in _cli_args(argv):
+        if arg == "--web":
+            chosen = "web"
+        elif arg == "--tui":
+            chosen = "tui"
+    return chosen
+
+
+def _resolved_ui_mode(argv=None) -> str:
+    """Page by default. ``--tui`` opens Textual. ``UI_MODE`` applies with no flag."""
+    flag = _cli_ui_flag(argv)
+    if flag:
+        return flag
+    mode = str(getattr(cfg, "UI_MODE", "web") or "web").strip().lower()
+    if mode not in ("web", "tui", "classic"):
+        return "web"
+    return mode
 
 
 def _cli_parse_view_panel(argv=None):
@@ -4606,9 +4464,13 @@ OPTIONS
         $ python main.py view coach
 
   --web
-      Open the local meeting page (127.0.0.1) instead of the TUI.
+      Open the local meeting page (127.0.0.1). This is the default.
       Same pipeline. Coach is a read-only view at …/coach.
-      UI_MODE=web does the same. --tui remains the default.
+      UI_MODE=web does the same.
+
+  --tui
+      Open the Textual full-screen UI instead of the page.
+      UI_MODE=tui does the same. The last of --web and --tui wins.
 
   --list-sessions
       List every saved session and exit.
@@ -4623,6 +4485,23 @@ OPTIONS
 
       If the database has no sessions:
            No previous sessions found.
+
+  --last
+      Open the session you used most recently and skip the menu.
+      Opening a session records it, so an older session you reopened
+      wins over one that was only created later. On a database that
+      has never recorded an open, the session with the latest phrase,
+      comment, favorite, or coach note is used.
+      An explicit session id wins over --last. Combine with --tui to
+      open that session in the Textual UI. The page is the default.
+
+      Example:
+        $ livelingo --last
+        $ python main.py --last --tui
+
+           Resuming session (CLI): 'Weekly standup' (ID: 20260716_205709_session-2026-07-16-2057)
+
+      If there is no saved session, the session menu is shown.
 
   --session <session_id>
   -s <session_id>
@@ -4943,8 +4822,13 @@ def main():
     if _cli_wants_list_sessions():
         raise SystemExit(_run_list_sessions_cli())
 
-    # Direct resume: livelingo <session_id>  (only first loop; [v] returns to menu)
-    pending_resume_id = _parse_cli_session_arg()
+    # Direct resume: livelingo <session_id> or --last (only first loop;
+    # [v] returns to menu). An explicit id wins over --last.
+    # --last is resolved after the "page already open" check so a second
+    # launch does not write the database the running hub is using.
+    explicit_resume_id = _parse_cli_session_arg()
+    resume_last = _cli_wants_last() and not explicit_resume_id
+    pending_resume_id = explicit_resume_id
 
     while True:
         sys.stdout.write("\033[H\033[J")  # Clear screen on startup or restart
@@ -4952,9 +4836,7 @@ def main():
 
         ui.banner()
 
-        if _cli_wants_web() or (
-            (getattr(cfg, "UI_MODE", "tui") or "tui").lower() == "web"
-        ):
+        if _resolved_ui_mode() == "web":
             from livelingo.web_ui import reuse_running_page
 
             # Another LiveLingo already holds the page. Do not start the mic.
@@ -4964,6 +4846,14 @@ def main():
         # --- Session Setup ---
         session_id = None
         session_title = None
+        if resume_last:
+            resume_last = False
+            pending_resume_id = _cli_resume_target()
+            if not pending_resume_id:
+                ui.warn(
+                    "No previous session found — showing session menu.",
+                    indent=UI_MARGIN,
+                )
         if pending_resume_id:
             ref = pending_resume_id
             pending_resume_id = None  # consume once
@@ -4980,6 +4870,7 @@ def main():
                 )
         if not session_id:
             session_id, session_title = _select_session()
+        db.mark_session_used(session_id)
         session_start_time = time.time()
 
         # --- Devices ---
@@ -5072,13 +4963,9 @@ def main():
         except Exception:
             pass
 
-        use_web = _cli_wants_web() or (
-            (getattr(cfg, "UI_MODE", "tui") or "tui").lower() == "web"
-        )
-        use_tui = (
-            (getattr(cfg, "UI_MODE", "tui") or "tui").lower() == "tui"
-            and not use_web
-        )
+        ui_mode = _resolved_ui_mode()
+        use_web = ui_mode == "web"
+        use_tui = ui_mode == "tui"
         tui_holder = {"app": None}
         indicator = ListeningIndicator()
 

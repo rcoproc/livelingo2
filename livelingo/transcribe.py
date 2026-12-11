@@ -43,5 +43,6 @@ class Transcriber:
             # this avoids text "bleeding" / repeating between utterances.
             condition_on_previous_text=False,
         )
-        text = "".join(segment.text for segment in segments)
-        return text.strip()
+        from .stt_filter import text_from_segments
+
+        return text_from_segments(segments, self.cfg)

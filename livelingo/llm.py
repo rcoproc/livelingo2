@@ -388,13 +388,28 @@ class LLMTranslator:
             chunks.append("\n".join(cur))
         return chunks or [text[: budget * 3]]
 
-    def generate_meeting_summary(self, transcript_text):
+    def generate_meeting_summary(self, transcript_text, on_progress=None):
         """
         Structured Markdown executive summary from a transcript.
 
         Long sessions are map-reduced so free-tier Groq TPM limits
         (e.g. 6000 on llama-3.1-8b-instant) are not exceeded.
+        ``on_progress`` receives the same status lines shown in the terminal.
         """
+        def _tell(message: str) -> None:
+            try:
+                from . import ui as _ui
+
+                _ui.dim(message)
+            except Exception:
+                pass
+            if not callable(on_progress):
+                return
+            try:
+                on_progress(message)
+            except Exception:
+                pass
+
         transcript_text = (transcript_text or "").strip()
         if not transcript_text:
             return ""
@@ -470,23 +485,13 @@ class LLMTranslator:
                 waited = time.monotonic() - last_call
                 if waited < need:
                     pause = min(25.0, need - waited)
-                    try:
-                        from . import ui as _ui
-
-                        _ui.dim(
-                            f"Resumo IA: aguardando {pause:.0f}s (limite TPM Groq)…"
-                        )
-                    except Exception:
-                        pass
+                    _tell(
+                        f"Resumo IA: aguardando {pause:.0f}s (limite TPM Groq)…"
+                    )
                     time.sleep(pause)
-            try:
-                from . import ui as _ui
-
-                _ui.dim(
-                    f"Resumo IA: parte {i}/{n} (~{self._estimate_tokens(piece)} tok)…"
-                )
-            except Exception:
-                pass
+            _tell(
+                f"Resumo IA: parte {i}/{n} (~{self._estimate_tokens(piece)} tok)…"
+            )
             part = self._chat_completion(
                 system=partial_system,
                 user=f"Trecho {i}/{n} da transcrição:\n{piece}",
@@ -521,20 +526,10 @@ class LLMTranslator:
             waited = time.monotonic() - last_call
             if waited < need:
                 pause = min(25.0, need - waited)
-                try:
-                    from . import ui as _ui
-
-                    _ui.dim(f"Resumo IA: aguardando {pause:.0f}s antes do merge…")
-                except Exception:
-                    pass
+                _tell(f"Resumo IA: aguardando {pause:.0f}s antes do merge…")
                 time.sleep(pause)
 
-        try:
-            from . import ui as _ui
-
-            _ui.dim("Resumo IA: unindo partes no resumo executivo final…")
-        except Exception:
-            pass
+        _tell("Resumo IA: unindo partes no resumo executivo final…")
 
         return self._chat_completion(
             system=merge_system,
